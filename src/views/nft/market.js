@@ -188,7 +188,8 @@ function openOverlay(html) {
   return ov;
 }
 // Connect from inside a popup, then reopen it for the connected wallet.
-const connectThen = (root, reopen) => connectWallet().then(() => {
+const connectThen = (root, reopen) => connectWallet().then((connected) => {
+  if (!connected) return;
   paintWalletPill(root.querySelector("#nav_wallet"), () => paintTab(root), () => root.querySelector("#nf_side")?._panel?.busy?.());
   paintTab(root);
   reopen();

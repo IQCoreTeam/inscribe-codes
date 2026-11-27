@@ -70,7 +70,7 @@ export function openSwap({ cur, want, purpose, onClose, host = document.querySel
     amt.oninput = () => { st.amt = amt.value; requote(400); };
     if (focus) { amt.focus(); amt.setSelectionRange(amt.value.length, amt.value.length); }
     const on = (id, fn) => { const n = modal.querySelector(id); if (n) n.onclick = fn; };
-    on("#sw_conn", () => connectWallet().then(() => { loadSol(); paint(); }).catch((e) => alert(e.message)));
+    on("#sw_conn", () => connectWallet().then((connected) => { if (!connected) return; loadSol(); paint(); }).catch((e) => alert(e.message)));
     on("#sw_go", () => q && !over && go());
   }
 
