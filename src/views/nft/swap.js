@@ -11,7 +11,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { tickerChip } from "../../ui/cur.js";
 import { usdPrice } from "../../services/markets.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
-import { session, addr, connectWallet } from "./session.js";
+import { wallet, addr, connectWallet } from "./session.js";
 
 // What the action still needs in SOL once the swap is done, and how to say so.
 const NEEDS = {
@@ -91,7 +91,7 @@ export function openSwap({ cur, want, purpose, onClose, host = document.querySel
       if (seq === st.seq && modal.querySelector("#sw_ov")) paint();
     }, delay);
   }
-  const loadSol = () => addr() && rpcConnect().getBalance(session.wallet.publicKey).then((b) => { st.sol = b; if (modal.querySelector("#sw_ov") && st.phase === "idle") paint(); }).catch(() => {});
+  const loadSol = () => addr() && rpcConnect().getBalance(wallet().publicKey).then((b) => { st.sol = b; if (modal.querySelector("#sw_ov") && st.phase === "idle") paint(); }).catch(() => {});
 
   async function go() {
     st.phase = "waiting"; st.error = null; paint();
@@ -99,9 +99,10 @@ export function openSwap({ cur, want, purpose, onClose, host = document.querySel
       const { swap } = await import("../../chain/swap.js");
       const { tokenBalance } = await import("../../chain/token.js");
       const { PublicKey } = await import("@solana/web3.js");
-      const connection = rpcConnect(), mint = new PublicKey(cur.mint), owner = session.wallet.publicKey;
+      const active = wallet();
+      const connection = rpcConnect(), mint = new PublicKey(cur.mint), owner = active.publicKey;
       const before = await tokenBalance(connection, owner, mint);
-      await swap(connection, session.wallet, st.quote, () => { st.phase = "confirming"; paint(); });
+      await swap(connection, active, st.quote, () => { st.phase = "confirming"; paint(); });
       st.got = Math.max((await tokenBalance(connection, owner, mint)) - before, Number(st.quote.otherAmountThreshold));
     } catch (e) { st.error = String((e && e.message) || e); st.quote = null; }
     st.phase = "idle";

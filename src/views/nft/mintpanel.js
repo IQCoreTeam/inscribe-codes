@@ -8,7 +8,7 @@ import * as nft from "../../services/nft-backend.js";
 import { tensorItem } from "../../services/markets.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
 import { statusOf, chainOf, priceOf, amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
-import { session, addr, connectWallet, ensureBurner } from "./session.js";
+import { wallet, addr, ensureBurner } from "./session.js";
 
 const MINT_OVERHEAD = "~0.0135 SOL"; // image + metadata inscription + asset rent, measured on mainnet
 const BAR_W = 28;
@@ -67,7 +67,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     if (st.mint === "done") {
       const r = st.result;
       el.innerHTML = `
-        <div style="text-align:center;padding:6px 0 2px"><div data-tty class="nf-minted">Minted.</div><div class="cm" style="margin-top:10px">${esc(r.name || c.name + " #" + r.index)} · owner ${esc(shortAddr(addr()))}</div></div>
+        <div style="text-align:center;padding:6px 0 2px"><div data-tty class="nf-minted">Minted.</div><div class="cm" style="margin-top:10px">${esc(r.name || c.name + " #" + r.index)} · owner ${esc(shortAddr(r.owner))}</div></div>
         <div>
           <div class="kv"><span>image on chain</span><span class="mint">${esc(shortAddr(r.C))}</span></div>
           <div class="kv"><span>details on chain</span><span class="mint">${esc(shortAddr(r.M))}</span></div>
@@ -99,11 +99,15 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     // asking for a wallet.
     const cannot = CANNOT[statusOf(c)];
     const { pendingMint } = await import("../../chain/nft.js");
-    const resume = pendingMint(c.slug);
+    if (!el.isConnected || c !== st.col) return;
+    const checkpoint = pendingMint(c.slug);
+    const resume = checkpoint?.wallet === addr();
+    const wrongWallet = addr() && checkpoint && !resume;
     act.innerHTML = `
       ${st.error ? `<div class="cm" style="color:var(--bad)">${esc(st.error)}</div>` : ""}
       ${cannot ? `<div class="btn2 nf-cannot">${cannot}</div>`
         : !addr() ? '<div class="nf-connectmint" id="mp_connect">Connect wallet to mint</div>'
+        : wrongWallet ? '<div class="btn2 nf-cannot">Switch to the original wallet to resume this mint</div>'
         : st.short ? `<div class="btn2 nf-cannot">Mint one · ${esc(priceOf(c))}</div><div class="cm" style="color:var(--cta)">Not enough ${esc(cur.symbol)} in your wallet.</div><div class="cm nf-disclose" style="border:0;padding:0">You need ${esc(amountOf(st.short.need, c))}. You have ${esc(amountOf(st.short.have, c))}.</div><div class="btn nf-mintbtn" id="mp_swap">Get ${esc(cur.symbol)} with SOL</div>`
         : `<button class="btn nf-mintbtn" id="mp_mint">${resume || st.error ? "Resume mint" : "Mint one · " + esc(priceOf(c))}</button>`}
       ${resume && !st.error ? '<div class="cm" style="color:#8dffa0">An unfinished mint was found; only the missing steps are redone.</div>' : ""}
@@ -121,14 +125,14 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
   // clears the shortfall so the mint button is back.
   async function getToken() {
     const cur = nft.curOf(st.col), due = st.col.priceLamports + Math.floor(st.col.priceLamports * 0.05);
-    const wallet = session.wallet;
+    const active = wallet();
     try {
       const [{ buyerBalance }, { openSwap }] = await Promise.all([
         import("../../chain/trade.js"), import("./swap.js"),
       ]);
       const need = st.short?.need ?? due;
-      const have = wallet ? await buyerBalance(rpcConnect(), wallet.publicKey, cur.mint) : 0;
-      if (!el.isConnected || session.wallet !== wallet) return;
+      const have = active ? await buyerBalance(rpcConnect(), active.publicKey, cur.mint) : 0;
+      if (!el.isConnected || wallet() !== active) return;
       openSwap({
         cur, want: Math.max(0, need - have), purpose: "mint",
         onClose: (got) => { if (got) { st.short = null; st.error = null; } paint(); },
@@ -152,8 +156,9 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     try {
       const burner = await ensureBurner();
       const { mint } = await import("../../chain/nft.js");
+      const owner = addr();
       st.result = await mint({
-        connection: rpcConnect(), wallet: session.wallet, burner, slug: st.col.slug, collection: st.col,
+        connection: rpcConnect(), wallet: wallet(), burner, slug: st.col.slug, collection: st.col,
         onStage: (s, x) => {
           if (s === "funding") { st.mint = "approve"; paint(); return; }
           if (st.mint !== "confirm") { st.mint = "confirm"; paint(); }
@@ -162,6 +167,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
         },
         onProgress: (p) => { st.pct = Math.max(st.pct, 25 + Math.round(p * 0.55)); live(); },
       });
+      st.result.owner = owner;
       st.mint = "done";
       paint();
       nft.collection(st.col.slug).then((c) => { st.col = c; if (onMinted) onMinted(c); }).catch(() => {});
@@ -177,5 +183,5 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
   }
 
   paint();
-  return { repaint: paint };
+  return { repaint: () => { st.error = null; st.short = null; paint(); }, busy: () => st.busy };
 }
