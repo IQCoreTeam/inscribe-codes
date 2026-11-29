@@ -1,10 +1,11 @@
 // The creator deploy engine for an inscription NFT collection.
 //
-// The creator signs ONE funding transfer; the reused burner then inscribes the
+// The creator funds storage before staging and funds the deployment separately.
+// The reused burner inscribes the
 // manifest and collection.json and lands the one deploy tx (createCollection +
 // initialize_registry + platform fee) with no further popups. Images are
-// compressed in the browser (squoosh) and uploaded to Arweave by the backend in
-// small batches. Leftover sweeps back. Every step is checkpointed so an
+// compressed in the browser (squoosh) and uploaded to Irys by the burner.
+// Unused Solana burner balance sweeps back. The deploy is checkpointed so an
 // interrupted deploy resumes without re-paying.
 import { Keypair, Transaction } from "@solana/web3.js";
 import { writer } from "@iqlabs-official/solana-sdk";
@@ -14,13 +15,12 @@ import { bytesToBase64, base64ToBytes } from "./nft.js";
 import { call } from "../services/nft-backend.js";
 import { notify } from "../services/gateway.js";
 import { compressImage } from "../ui/image.js";
+import { openStorageUploader, stageCreatorCollection } from "./creator-storage.js";
+import { CLUSTER } from "./rpc.js";
 
 // Collection account + registry (bitmap) rent + tx fees, swept back after deploy.
 const DEPLOY_OVERHEAD = 15_000_000;
 
-// Images go up this many at a time: one request stays a couple of MB and the
-// server's Arweave upload for the batch finishes well under any proxy timeout.
-const STAGE_BATCH = 40;
 // Hand control back to the browser between images so the bar paints and the
 // page stays responsive (the squoosh encode otherwise pegs the main thread).
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -46,7 +46,7 @@ async function deployBudget(connection, burner, { manifestJson, collectionJson, 
 // pixels or a thunk returning them (generative sets composite one at a time so
 // thousands of bitmaps never sit in memory). onStage(stage, extra): compress,
 // stage, funding, manifest, logo, banner, collection, deploy, finalize, done.
-export async function deploy({ connection, wallet, burner, spec, items, onStage }) {
+export async function deploy({ connection, wallet, burner, spec, items, onStage, approveStorage }) {
   const who = wallet.publicKey.toBase58();
   const burnerPk = burner.publicKey.toBase58();
   const stage = (s, x) => { try { onStage && onStage(s, x); } catch (e) {} };
@@ -56,44 +56,36 @@ export async function deploy({ connection, wallet, burner, spec, items, onStage 
   if (p && (p.wallet !== who || p.burner !== burnerPk)) p = null;
   p = p || { wallet: who, burner: burnerPk };
 
-  // 1. Compress + stage in batches (begin -> batch* -> finish); the backend
-  //    uploads each batch to Arweave and keeps the shuffle seed server-side.
+  // 1. Pay for storage in the creator's wallet and send verified references.
   if (!p.stagingId) {
-    const begin = await call("/creator/stage/begin", {
-      slug, creator: who, name: spec.name, symbol: spec.symbol,
-      description: spec.description || "", price: spec.price || 0, deposit: spec.deposit || 0,
-      royaltyBps: spec.royaltyBps || 0, sequential: !!spec.sequential, currency: spec.currency || "SOL",
+    const stageImages = () => stageCreatorCollection({
+      call, items, storage: localStorage, onStage: stage, cluster: CLUSTER, approveStorage,
+      spec: {
+        slug, creator: who, name: spec.name, symbol: spec.symbol,
+        description: spec.description || "", price: spec.price || 0, deposit: spec.deposit || 0,
+        royaltyBps: spec.royaltyBps || 0, sequential: !!spec.sequential, currency: spec.currency || "SOL",
+      },
+      openUploader: () => openStorageUploader(connection, burner, CLUSTER),
+      fundBurner: (target) => topUp(connection, wallet, burner.publicKey, target),
+      async readImage(item) {
+        const source = item.imageData;
+        const imageData = typeof source === "function" ? await source() : source;
+        const image = await compressImage(imageData, spec.compress);
+        await tick();
+        return image;
+      },
     });
-    if (begin.status === 409) throw new Error('the handle "' + slug + '" is taken; pick another');
-    if (begin.status !== 200) throw new Error((begin.json && begin.json.error) || "stage failed (" + begin.status + ")");
-    const stagingId = begin.json.stagingId;
+    const staged = navigator.locks
+      ? await navigator.locks.request("ic_creator_storage:" + CLUSTER + ":" + burnerPk, { ifAvailable: true },
+          (lock) => {
+            if (!lock) throw new Error("This wallet already has a storage upload in another tab.");
+            return stageImages();
+          })
+      : await stageImages();
 
-    let batch = [], uploaded = 0;
-    const flush = async () => {
-      if (!batch.length) return;
-      const r = await call("/creator/stage/batch", { stagingId, items: batch });
-      if (r.status !== 200) throw new Error((r.json && r.json.error) || "upload failed (" + r.status + ")");
-      uploaded += batch.length;
-      batch = [];
-      stage("stage", { done: uploaded, total: items.length });
-      await tick();
-    };
-    for (let i = 0; i < items.length; i++) {
-      stage("compress", { done: i, total: items.length });
-      const src = items[i].imageData;
-      const imageData = typeof src === "function" ? await src() : src;
-      const { bytes, mime } = await compressImage(imageData, spec.compress);
-      batch.push({ index: items[i].index ?? i + 1, name: items[i].name, mime, imageBase64: bytesToBase64(bytes), template: items[i].template || {} });
-      await tick();
-      if (batch.length >= STAGE_BATCH) await flush();
-    }
-    await flush();
-
-    const fin = await call("/creator/stage/finish", { stagingId });
-    if (fin.status !== 200) throw new Error((fin.json && fin.json.error) || "stage finish failed (" + fin.status + ")");
     Object.assign(p, {
-      stagingId, manifestJson: fin.json.manifestJson, collectionJson: fin.json.collectionJson,
-      itemCount: fin.json.itemCount, deployFeeLamports: fin.json.deployFeeLamports,
+      stagingId: staged.stagingId, manifestJson: staged.manifestJson, collectionJson: staged.collectionJson,
+      itemCount: staged.itemCount, deployFeeLamports: staged.deployFeeLamports,
     });
     saveProgress(slug, p);
   }
