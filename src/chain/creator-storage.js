@@ -7,7 +7,7 @@ const encoder = new TextEncoder();
 
 const digest = async (bytes) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
   (byte) => byte.toString(16).padStart(2, "0")).join("");
-const arweaveId = (id) => typeof id === "string" && /^[A-Za-z0-9_-]{43}$/.test(id);
+const arweaveId = (id) => typeof id === "string" && /^(?:[A-Za-z0-9_-]{43}|[1-9A-HJ-NP-Za-km-z]{32,44})$/.test(id);
 
 function lamports(value) {
   const amount = Number(value.toString());
@@ -16,7 +16,7 @@ function lamports(value) {
 }
 
 export async function openStorageUploader(connection, burner, cluster) {
-  const expectedGenesis = cluster === "devnet" ? "EtWTRABZaYq6iMfeYKouRu166VU2xqa1" : "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+  const expectedGenesis = cluster === "devnet" ? "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG" : "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
   if (await connection.getGenesisHash() !== expectedGenesis) throw new Error("The selected Solana RPC is on the wrong network.");
   const [{ WebUploader }, { WebSolana }, { default: nacl }, { default: bs58 }, { SystemInstruction }] = await Promise.all([
     import("@irys/web-upload"), import("@irys/web-upload-solana"), import("tweetnacl"),
