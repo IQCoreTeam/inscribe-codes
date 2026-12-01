@@ -8,7 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
-import { readTokens, readMine, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
+import { readTokenPages, readMine, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
 import { marketRows, tradeUrl, tradeLabel } from "../../services/markets.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { estimateCost } from "../../chain/burner.js";
@@ -82,13 +82,22 @@ ${nav("token")}
   if (tipx) tipx.onclick = () => { const t = root.querySelector("#tk_tip"); if (t) t.remove(); };
 
   const modal = root.querySelector("#tk_modal");
-  await loadCoins(root);
-  const mint = params.get("mint");
-  if (mint && modal.isConnected && (!want || want === st.chain) && st.coins.some((coin) => coin.mint === mint)) {
-    openChart(root, mint);
+  let mint = params.get("mint");
+  let timer;
+  async function refresh() {
+    try {
+      await loadCoins(root);
+      if (mint && modal.isConnected && (!want || want === st.chain) && st.coins.some(coin => coin.mint === mint)) {
+        openChart(root, mint);
+      }
+      mint = null;
+    } finally {
+      if (modal.isConnected) timer = setTimeout(refresh, 30000);
+    }
   }
-  const timer = setInterval(() => loadCoins(root).catch(() => {}), 30000);
-  return () => { clearInterval(timer); document.body.removeAttribute("data-net"); };
+  void refresh().catch(() => {});
+  return () => { clearTimeout(timer); document.body.removeAttribute("data-net"); };
+
 }
 
 function paintChainNav(root) {
@@ -138,33 +147,47 @@ const walletAddr = () => (st.chain === "solana" ? (st.sol.wallet ? st.sol.wallet
 const paintWalletPill = (root) => paintNavWallet(root.querySelector("#nav_wallet"), walletAddr(), st.connectWallet, st.disconnectWallet);
 
 // ── markets ─────────────────────────────────────────────────────────────────
+let latestLoad = 0;
 async function loadCoins(root) {
+  const load = ++latestLoad;
+  const cards = root.querySelector("#tk_cards");
   const chain = st.chain;
-  let coins;
-  // Each coin's real artwork is its own inscription (c.src), served from our
-  // gateway right after launch. Market providers (DexScreener / Gecko) fetch
-  // that lazily and new or cold coins show no provider icon for a while, so the
-  // card must render the on-chain image itself. img = raw image, imgAlt = the
-  // render-card fallback for text / ascii inscriptions that have no raw image.
-  if (chain === "solana") {
-    coins = await readTokens(30);
-    for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = renderUrl(c.src); }
-  } else {
-    const { readEvmTokens, evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
-    coins = await readEvmTokens(30);
-    for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = evmRenderUrl(c.src); }
+  const current = () => cards?.isConnected && load === latestLoad && st.chain === chain;
+  if (!current()) return;
+  let coins = [];
+  try {
+    if (chain === "solana") {
+      for await (const page of readTokenPages()) {
+        if (!current()) return;
+        coins = page;
+        for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = renderUrl(c.src); }
+        if (!cards.querySelector(".tkcard")) { st.coins = coins; paintCards(root, true); }
+      }
+    } else {
+      const { readEvmTokens, evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
+      coins = await readEvmTokens(30);
+      for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = evmRenderUrl(c.src); }
+    }
+  } catch {
+    if (!current()) return;
+    if (!coins.length) {
+      if (!cards.querySelector(".tkcard")) cards.textContent = "Could not load launches. Retrying shortly.";
+      return;
+    }
+    // Keep the pages already decoded if a later gateway page fails.
+
   }
-  if (st.chain !== chain) return; // switched away mid-load
+  if (!current()) return;
   st.coins = coins;
-  if (coins.length) {
-    const priced = await marketRows(CHAINS[chain].market, coins.map((c) => c.mint));
-    if (st.chain !== chain) return;
-    st.priced = Object.fromEntries(priced.map((p) => [p.mint, p]));
-  } else st.priced = {};
+  paintCards(root, true);
+  if (!coins.length) return;
+  const priced = await marketRows(CHAINS[chain].market, coins.map(c => c.mint));
+  if (!current()) return;
+  st.priced = Object.fromEntries(priced.map(p => [p.mint, p]));
   paintCards(root);
 }
 
-function paintCards(root) {
+function paintCards(root, pricingPending = false) {
   const el = root.querySelector("#tk_cards");
   if (!el || !root.isConnected) return;
   root.querySelector("#tk_count").textContent = st.coins.length + " LAUNCHED · " + ch().label;
@@ -185,7 +208,7 @@ function paintCards(root) {
         <div class="sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">$${esc(c.symbol || "?")}</div>
         <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:baseline"><span class="hero" style="font-size:22px">${live ? fmtUsd(p.mcap) : "—"}</span><span class="sm">MC</span></div>
         <div class="sm" style="margin-top:6px">${hasPrice ? "$" + price.toPrecision(4) : "&nbsp;"}</div>
-        <div class="sm" style="margin-top:4px;color:${hasPrice ? "var(--mut)" : "var(--cta)"}">${hasPrice ? esc(p.via || "") : "No price data"}</div>
+        <div class="sm" style="margin-top:4px;color:${hasPrice ? "var(--mut)" : "var(--cta)"}">${hasPrice ? esc(p.via || "") : pricingPending ? "Loading price…" : "No price data"}</div>
       </div>
     </div>`;
   }).join("");

@@ -10,7 +10,7 @@ async function dexscreenerRows(chain, mints) {
   for (let i = 0; i < mints.length; i += 30) {
     const batch = mints.slice(i, i + 30); // tokens/v1 caps at 30 addresses
     try {
-      const res = await fetch("https://api.dexscreener.com/tokens/v1/" + chain + "/" + batch.join(","));
+      const res = await fetch("https://api.dexscreener.com/tokens/v1/" + chain + "/" + batch.join(","), { signal: AbortSignal.timeout(8000) });
       if (!res.ok) continue;
       const pairs = await res.json();
       for (const p of Array.isArray(pairs) ? pairs : []) {
@@ -42,7 +42,7 @@ async function geckoterminalRows(network, mints) {
     const batch = mints.slice(i, i + 30); // tokens/multi caps at 30
     try {
       const res = await fetch("https://api.geckoterminal.com/api/v2/networks/" + network + "/tokens/multi/"
-        + batch.join(",") + "?include=top_pools", { headers: { Accept: "application/json" } });
+        + batch.join(",") + "?include=top_pools", { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
       if (!res.ok) continue;
       const j = await res.json();
       const pools = {};
