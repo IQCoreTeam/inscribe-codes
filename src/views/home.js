@@ -4,7 +4,7 @@
 import { type, typeLabels } from "../ui/tty.js";
 import { esc, fmtSol, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../ui/fmt.js";
 import * as nft from "../services/nft-backend.js";
-import { readBoard, readTokens } from "../services/gateway.js";
+import { readBoard, readTokenPages } from "../services/gateway.js";
 import { marketRows } from "../services/markets.js";
 
 const HERO = "*inscribe.codes is an inscription-first launchpad. Every NFT and every token here starts as an inscription: the file itself written to the chain. No IPFS, no server, no takedown.";
@@ -61,7 +61,7 @@ export async function mount(root) {
       <a href="?view=nft" class="big">All collections</a>
     </div>
     <div style="display:flex;flex-direction:column;gap:14px">
-      <div class="sm" data-tty>Top 3 tokens · MCAP:</div>
+      <div class="sm" id="h_toktitle">Token launches:</div>
       <div id="h_toptok" style="display:flex;flex-direction:column;border-bottom:2px solid var(--acc)"><span class="sm" style="padding:12px 0">loading...</span></div>
       <a href="?view=token" class="big">Open markets.exe</a>
     </div>
@@ -88,7 +88,8 @@ export async function mount(root) {
 
   // Three independent loads; each section fills as its data lands.
   loadCollections(root).catch(() => fail(root, "#h_topnft"));
-  loadTokens(root).catch(() => fail(root, "#h_toptok"));
+  const home = root.firstElementChild;
+  loadTokens(home).catch(() => { if (home.isConnected && !home.querySelector("#h_toptok a")) fail(home, "#h_toptok"); });
   loadRecent(root).catch(() => { root.querySelector("#h_recent").innerHTML = '<span class="sm">feed unavailable</span>'; });
 }
 
@@ -130,24 +131,35 @@ async function loadCollections(root) {
 }
 
 async function loadTokens(root) {
-  const tokens = await readTokens(30);
+  let tokens = [];
+  for await (const page of readTokenPages()) {
+    if (!root.isConnected) return;
+    tokens = page;
+    if (!root.querySelector("#h_toptok a")) paintTopTokens(root, tokens.slice(0, 3), []);
+  }
+  if (!root.isConnected) return;
   root.querySelector("#h_toklive").textContent = tokens.length + " LAUNCHED";
   statLine.tokens = tokens.length;
   paintStat(root);
+  if (!tokens.length) { root.querySelector("#h_toptok").textContent = "No launches found in the recent feed."; return; }
+  const priced = await marketRows("solana", tokens.map(t => t.mint));
+  if (!root.isConnected) return;
+  const top = priced.filter(r => Number(r.mcap) > 0).sort((a, b) => b.mcap - a.mcap).slice(0, 3);
+  const byMint = new Map(tokens.map(t => [t.mint, t]));
+  root.querySelector("#h_toktitle").textContent = top.length ? "Top tokens · MCAP:" : "Recent token launches:";
+  paintTopTokens(root, top.length ? top.map(r => byMint.get(r.mint)) : tokens.slice(0, 3), top);
+}
 
-  if (!tokens.length) { root.querySelector("#h_toptok").innerHTML = '<span class="sm" style="padding:12px 0">no launches yet</span>'; return; }
-  const priced = await marketRows("solana", tokens.map((t) => t.mint));
-  const top = priced.filter((r) => r.mcap).sort((a, b) => b.mcap - a.mcap).slice(0, 3);
-  const byMint = Object.fromEntries(tokens.map((t) => [t.mint, t]));
-  root.querySelector("#h_toptok").innerHTML = top.map((r, i) => {
-    const t = byMint[r.mint] || {};
-    return `<a href="?view=token&chain=solana&mint=${encodeURIComponent(r.mint)}" class="row featured-token">
-      <span class="sm featured-rank">0${i + 1}</span>
-      <span class="featured-token-art" aria-hidden="true"><span class="featured-token-ascii">+---+<br>| $ |<br>+---+</span>${r.icon ? `<img src="${esc(r.icon)}" alt="" loading="lazy">` : ""}</span>
+function paintTopTokens(root, tokens, ranked) {
+  root.querySelector("#h_toptok").innerHTML = tokens.map((t, i) => {
+    const r = ranked[i];
+    return `<a href="?view=token&chain=solana&mint=${encodeURIComponent(t.mint)}" class="row featured-token">
+      <span class="sm featured-rank">${r ? "0" + (i + 1) : ""}</span>
+      <span class="featured-token-art" aria-hidden="true"><span class="featured-token-ascii">+---+<br>| $ |<br>+---+</span>${r?.icon ? `<img src="${esc(r.icon)}" alt="" loading="lazy">` : ""}</span>
       <span class="big"><span class="featured-name" title="${esc(("$" + (t.symbol || "?") + " " + (t.name || "")).trim())}">$${esc(t.symbol || "?")} <span style="color:var(--mut)">${esc(t.name || "")}</span></span><span class="cap featured-meta">from inscription ${esc(shortAddr(t.src || ""))}</span></span>
-      <span class="big featured-value">${fmtUsd(r.mcap)}<span class="sm" style="color:${r.chg24 >= 0 ? "var(--acc)" : "var(--bad)"}">${fmtPct(r.chg24)}</span></span>
+      <span class="big featured-value">${r ? fmtUsd(r.mcap) : "—"}<span class="sm" style="color:${r?.chg24 >= 0 ? "var(--acc)" : "var(--bad)"}">${fmtPct(r?.chg24)}</span></span>
     </a>`;
-  }).join("") || '<span class="sm" style="padding:12px 0">no priced tokens yet</span>';
+  }).join("");
   for (const image of root.querySelectorAll("#h_toptok .featured-token-art img")) {
     if (image.complete && !image.naturalWidth) image.remove();
     else image.addEventListener("error", () => image.remove(), { once: true });
