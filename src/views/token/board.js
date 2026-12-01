@@ -206,7 +206,7 @@ function paintCards(root, pricingPending = false) {
       <div style="padding:9px 10px 10px">
         <div style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 16px 'Jersey 15',monospace">${esc(c.name || "")}</div>
         <div class="sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">$${esc(c.symbol || "?")}</div>
-        <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:baseline"><span class="hero" style="font-size:22px">${live ? fmtUsd(p.mcap) : "—"}</span><span class="sm">MC</span></div>
+        <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:baseline"><span class="hero" style="font-size:22px">${live ? fmtUsd(p.mcap) : "-"}</span><span class="sm">MC</span></div>
         <div class="sm" style="margin-top:6px">${hasPrice ? "$" + price.toPrecision(4) : "&nbsp;"}</div>
         <div class="sm" style="margin-top:4px;color:${hasPrice ? "var(--mut)" : "var(--cta)"}">${hasPrice ? esc(p.via || "") : pricingPending ? "Loading price…" : "No price data"}</div>
       </div>
@@ -261,9 +261,9 @@ function infoHtml(c, p, chain, info) {
       </div>
     </div>
     <div class="tk_stats">
-      ${stat("price", hasPrice ? "$" + Number(p.priceUsd).toPrecision(4) : "—")}
+      ${stat("price", hasPrice ? "$" + Number(p.priceUsd).toPrecision(4) : "-")}
       ${stat("24h", p.chg24 != null ? fmtPct(p.chg24) : "...", p.chg24 == null ? "" : p.chg24 >= 0 ? "var(--acc)" : "var(--bad)")}
-      ${stat("market cap", live ? fmtUsd(p.mcap) : "—")}
+      ${stat("market cap", live ? fmtUsd(p.mcap) : "-")}
       ${stat("24h volume", p.vol24 != null ? fmtUsd(p.vol24) : "...")}
     </div>`;
   if (!info) return head + `<div class="skel" style="border:0;margin-top:16px"><div class="b" style="padding:0"><i></i><i style="width:85%"></i><i style="width:60%"></i><i style="width:40%;margin-top:18px"></i><i style="width:70%"></i><i style="width:55%"></i></div></div>`;

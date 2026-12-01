@@ -425,6 +425,13 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
 .nf-vleft { grid-area: info; padding: 18px 18px 16px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 14px; }
 .nf-vsec { border-top: 1px solid var(--line); padding-top: 12px; }
 .nf-vlab { letter-spacing: 0.2em; }
+/* A long trait list folds away, and while open it scrolls in its own box so it
+   never stretches the viewer. */
+.nf-vtraits > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
+.nf-vtraits > summary::-webkit-details-marker { display: none; }
+.nf-vtraits > summary::after { content: "▸"; margin-left: auto; letter-spacing: 0; }
+.nf-vtraits[open] > summary::after { content: "▾"; }
+.nf-vtraits > .nf-vkv { max-height: 236px; overflow-y: auto; padding-right: 6px; scrollbar-width: thin; scrollbar-color: rgba(63, 210, 79, 0.35) transparent; overscroll-behavior: contain; }
 .nf-vname { font: 400 16px "Jersey 15", monospace; margin-top: 6px; word-break: break-word; color: var(--ink); }
 .nf-vrar { font: 400 16px/1.2 "Jersey 15", monospace; margin-top: 6px; color: var(--rc); }
 .nf-vpips { display: flex; gap: 3px; margin-top: 8px; }

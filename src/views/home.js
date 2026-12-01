@@ -157,7 +157,7 @@ function paintTopTokens(root, tokens, ranked) {
       <span class="sm featured-rank">${r ? "0" + (i + 1) : ""}</span>
       <span class="featured-token-art" aria-hidden="true"><span class="featured-token-ascii">+---+<br>| $ |<br>+---+</span>${r?.icon ? `<img src="${esc(r.icon)}" alt="" loading="lazy">` : ""}</span>
       <span class="big"><span class="featured-name" title="${esc(("$" + (t.symbol || "?") + " " + (t.name || "")).trim())}">$${esc(t.symbol || "?")} <span style="color:var(--mut)">${esc(t.name || "")}</span></span><span class="cap featured-meta">from inscription ${esc(shortAddr(t.src || ""))}</span></span>
-      <span class="big featured-value">${r ? fmtUsd(r.mcap) : "—"}<span class="sm" style="color:${r?.chg24 >= 0 ? "var(--acc)" : "var(--bad)"}">${fmtPct(r?.chg24)}</span></span>
+      <span class="big featured-value">${r ? fmtUsd(r.mcap) : "-"}<span class="sm" style="color:${r?.chg24 >= 0 ? "var(--acc)" : "var(--bad)"}">${fmtPct(r?.chg24)}</span></span>
     </a>`;
   }).join("");
   for (const image of root.querySelectorAll("#h_toptok .featured-token-art img")) {
