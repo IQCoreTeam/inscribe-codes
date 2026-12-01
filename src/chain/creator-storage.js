@@ -152,11 +152,13 @@ export async function stageCreatorCollection({ call, spec, items, readImage, ope
         tags: [{ name: "Content-Type", value: mime }],
       });
       await signed.sign();
-      const id = await signed.id;
-      if (!arweaveId(id)) throw new Error("Irys did not produce a valid storage ID.");
+      // The web SDK reports base58. Keep the manifest's base64url form of the same digest.
+      const rawId = signed.rawId;
+      if (rawId?.length !== 32) throw new Error("Irys did not produce a valid storage ID.");
+      const id = btoa(String.fromCharCode(...rawId)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
       try {
         const receipt = await signed.upload();
-        if (receipt.id !== id) throw new Error("Irys returned a different storage ID.");
+        if (receipt.id !== signed.id && receipt.id !== id) throw new Error("Irys returned a different storage ID.");
       } catch (error) {
         // An upload may land even when the receipt times out. Studio can
         // confirm the signed ID against the gateway with no second payment.

@@ -8,7 +8,7 @@ function fixture() {
   const state = { balance: 0, supportsStorage: true, interrupted: false, lostReceipt: false };
   const image = Uint8Array.from({ length: 32 }, (_, i) => i);
   const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
-  const id = (bytes) => createHash("sha256").update(bytes).digest("base64url");
+  const rawId = (bytes) => createHash("sha256").update(bytes).digest();
   const options = {
     cluster: "mainnet-beta",
     spec: { slug: "fixture", creator: "public-key", name: "Originals" },
@@ -27,12 +27,13 @@ function fixture() {
       getLoadedBalance: async () => state.balance,
       fund: async (amount) => { state.balance += amount; actions.push(["fund", amount]); },
       createTransaction: (bytes) => ({
-        id: id(bytes),
+        id: "5TQuVyyFKXpQFHq79cUMkN7nFV12Tns44z22LCDhP2jN",
+        rawId: rawId(bytes),
         sign: async () => {},
         async upload() {
           actions.push(["upload", this.id]);
           state.balance -= 100;
-          uploads.set(this.id, hash(bytes));
+          uploads.set(this.rawId.toString("base64url"), hash(bytes));
           if (state.lostReceipt) throw new Error("receipt timed out");
           return { id: this.id };
         },
@@ -79,6 +80,7 @@ test("the creator approves before funding and the backend sees exact hashes", as
   assert.equal(finish.itemCount, 1);
   assert.deepEqual(actions.map(row => row[0]), ["approve", "wallet", "fund", "upload"]);
   assert.equal(received[0].bytes, 32);
+  assert.equal(received[0].arweaveId, createHash("sha256").update(options.items[0].image).digest("base64url"));
   assert.deepEqual(received[0].template, { description: "exact" });
 });
 
