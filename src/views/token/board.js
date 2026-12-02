@@ -42,10 +42,11 @@ const st = {
   // offered: the stock tokens this visitor may see (empty where they are not
   // offered); pairs: those of them pump accepts as a pair right now.
   pair: "", offered: [], pairs: [], usd: {}, filter: "all",
-  checking: false, short: null, wouldFail: null, metaDone: null,
+  checking: false, short: null, wouldFail: null, metaDone: null, pricingPending: false,
   result: null, error: null, progress: 0, stepLabel: "",
   coins: [], priced: {}, info: {},
 };
+let checkSeq = 0;
 const ch = () => CHAINS[st.chain];
 // The stock token a coin trades against, or null for the chain's own currency.
 const pairOf = (c) => (st.chain === "solana" && c.pair && st.offered.find((u) => u.mint === c.pair)) || null;
@@ -118,7 +119,10 @@ async function loadPairs(root) {
   st.offered = await currencies();
   if (!st.offered.length || !root.isConnected) return;
   paintPairUi(root);
-  if (st.coins.length) paintCards(root);
+  if (st.coins.length) {
+    warmPairPrices(root, st.coins);
+    paintCards(root, st.pricingPending);
+  }
   try {
     const { pumpQuoteMints } = await import("../../chain/launch/pumpfun.js");
     const accepted = await pumpQuoteMints(rpcConnect());
@@ -126,7 +130,24 @@ async function loadPairs(root) {
   } catch (e) { console.warn("[pairs] pump's pair list is unavailable:", e.message); }
   if (!root.isConnected) return;
   paintPairUi(root);
-  if (st.open && st.phase === "form") paintModal(root);
+  if (st.open && st.phase === "form") {
+    const modal = root.querySelector("#tk_modal");
+    if (modal) readForm(modal);
+    paintModal(root);
+  }
+}
+
+function warmPairPrices(root, coins) {
+  if (st.chain !== "solana") return;
+  for (const u of new Set(coins.map(pairOf))) {
+    if (!u || st.usd[u.mint]) continue;
+    usdPrice(u.mint).then((p) => {
+      if (p && root.isConnected && st.chain === "solana") {
+        st.usd[u.mint] = p;
+        paintCards(root, st.pricingPending);
+      }
+    });
+  }
 }
 
 // The hero's stock line and the pair filter above the cards.
@@ -134,7 +155,11 @@ function paintPairUi(root) {
   const on = st.chain === "solana" && st.offered.length > 0;
   const line = root.querySelector("#tk_new"), filter = root.querySelector("#tk_filter");
   line.hidden = !(on && st.pairs.length);
-  if (!line.hidden) line.innerHTML = `<b>NEW</b><span>Trade it against SOL, or against a tokenized stock.</span>${st.pairs.slice(0, 3).map((u) => tickerChip(u)).join("")}<span class="sm">${st.pairs.length > 3 ? "+ more, " : ""}with ${esc(st.pairs[0].issuer)}</span>`;
+  if (!line.hidden) {
+    const issuers = [...new Set(st.pairs.map((u) => u.issuer).filter(Boolean))];
+    const via = issuers.length === 1 ? "with " + esc(issuers[0]) : issuers.length > 1 ? "with " + esc(issuers.join(", ")) : "";
+    line.innerHTML = `<b>NEW</b><span>Trade it against SOL, or against a tokenized stock.</span>${st.pairs.slice(0, 3).map((u) => tickerChip(u)).join("")}<span class="sm">${st.pairs.length > 3 ? "+ more" + (via ? ", " : "") : ""}${via}</span>`;
+  }
   filter.hidden = !on;
   if (!on) return;
   const used = st.offered.filter((u) => st.coins.some((c) => c.pair === u.mint));
@@ -156,10 +181,11 @@ function paintChainNav(root) {
 
 function switchChain(root, chain) {
   if (st.chain === chain) return;
+  checkSeq++;
   st.chain = chain;
   st.open = false; st.picked = null; st.staged = null;
   st.sol.mine = null; st.hood.mine = null;
-  st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
+  st.coins = []; st.priced = {}; st.pair = ""; st.buy = ""; st.short = null; st.wouldFail = null; st.checking = false; st.metaDone = null; st.pricingPending = false; st.filter = "all";
   paintChainNav(root);
   paintPairUi(root);
   paintWalletPill(root);
@@ -223,12 +249,14 @@ async function loadCoins(root) {
   }
   if (!current()) return;
   st.coins = coins;
-  paintCards(root, true);
+  st.pricingPending = coins.length > 0;
+  paintCards(root, st.pricingPending);
   paintPairUi(root);
-  for (const u of new Set(coins.map(pairOf))) if (u && !st.usd[u.mint]) usdPrice(u.mint).then((p) => { if (p) { st.usd[u.mint] = p; paintCards(root); } });
+  warmPairPrices(root, coins);
   if (!coins.length) return;
   const priced = await marketRows(CHAINS[chain].market, coins.map(c => c.mint));
   if (!current()) return;
+  st.pricingPending = false;
   st.priced = Object.fromEntries(priced.map(p => [p.mint, p]));
   paintCards(root);
 }
@@ -540,7 +568,7 @@ function progressHtml() {
 // The opening buy line of the fee table, the total, and the launch button's
 // label: the parts of the form that follow the symbol and the buy as typed.
 function feesHtml() {
-  const u = picked(), buy = Number(st.buy) || 0, unit = u ? u.symbol : "SOL";
+  const u = picked(), buy = Number(st.buy) > 0 ? Number(st.buy) : 0, unit = u ? u.symbol : "SOL";
   const usd = u && st.usd[u.mint] && buy ? ` <span class="approx">≈ ${fmtUsd(buy * st.usd[u.mint])}</span>` : "";
   const rows = st.chain === "solana"
     ? [["IQ launch fee", IQ_FEE_SOL + " SOL"], ["opening buy", (buy || 0) + " " + esc(unit) + usd],
@@ -550,9 +578,13 @@ function feesHtml() {
 }
 const launchLabel = () => (st.wouldFail ? "Check again" : "Launch on " + ch().venue + (picked() ? " · $" + (st.symbol || "TOKEN") + " / " + picked().symbol : ""));
 const pairNote = () => (picked() ? "$" + esc(st.symbol || "TOKEN") + " is priced and traded in " + esc(picked().symbol) + ", on the curve and after it graduates. " : "") + "The pair can't be changed after launch.";
+const pairIssuer = (u) => (u && u.issuer) || "Stock tokens";
 
 function formHtml() {
   const u = picked(), sol = st.chain === "solana";
+  const issuers = sol ? [...new Set(st.pairs.map(pairIssuer))] : [];
+  const uIssuer = u ? pairIssuer(u) : "";
+  const issuerPairs = u ? st.pairs.filter((x) => pairIssuer(x) === uIssuer) : [];
   const field = "width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px";
   return `
     <div class="big" data-tty>Step 2 of 2: name it and launch</div>
@@ -568,11 +600,11 @@ function formHtml() {
         <span class="tk-box" id="tk_pairbase">$${esc(st.symbol || "TOKEN")}</span>
         <span class="big" style="color:var(--mut)">/</span>
         ${sol && st.pairs.length
-          ? `<select class="csel" id="tk_prov" style="flex:0 1 230px"><option value="">Solana (SOL)</option><option value="stock" ${u ? "selected" : ""}>${esc(st.pairs[0].issuer)}</option></select>`
+          ? `<select class="csel" id="tk_prov" style="flex:0 1 230px"><option value="">Solana (SOL)</option>${issuers.map((p) => `<option value="${esc(p)}" ${u && uIssuer === p ? "selected" : ""}>${esc(p)}</option>`).join("")}</select>`
           : `<span class="tk-box">${ch().base}</span>`}
-        ${u ? `<select class="csel" id="tk_pair" style="flex:0 1 230px">${st.pairs.map((x) => `<option value="${esc(x.mint)}" ${x.mint === u.mint ? "selected" : ""}>${esc(x.symbol + (x.name ? " · " + x.name : ""))}</option>`).join("")}</select>` : ""}
+        ${u ? `<select class="csel" id="tk_pair" style="flex:0 1 230px">${issuerPairs.map((x) => `<option value="${esc(x.mint)}" ${x.mint === u.mint ? "selected" : ""}>${esc(x.symbol + (x.name ? " · " + x.name : ""))}</option>`).join("")}</select>` : ""}
       </div>
-      ${u ? `<div class="tk-strip">${tickerChip(u, "")}<span class="sm">${st.usd[u.mint] ? "1 " + esc(u.symbol) + " ≈ " + fmtUsd(st.usd[u.mint]) : ""}</span><span style="margin-left:auto;color:var(--ink2)">Stock pairs with ${esc(u.issuer)}</span></div>` : ""}
+      ${u ? `<div class="tk-strip">${tickerChip(u, "")}<span class="sm" id="tk_strip_usd">${st.usd[u.mint] ? "1 " + esc(u.symbol) + " ≈ " + fmtUsd(st.usd[u.mint]) : ""}</span><span style="margin-left:auto;color:var(--ink2)">${u.issuer ? "Stock pairs with " + esc(u.issuer) : ""}</span></div>` : ""}
       <div class="sm" id="tk_pairnote" style="margin-top:6px;line-height:1.6">${pairNote()}</div>
     </div>
     <div class="tk_row" style="display:flex;gap:10px;margin-top:12px">
@@ -580,12 +612,12 @@ function formHtml() {
       <div style="flex:1"><div class="sm">X link (optional)</div><input id="tk_x" value="${esc(st.xlink)}" placeholder="https://x.com/..." style="${field}"></div>
     </div>
     ${u && !st.short ? `<div class="sm" style="margin-top:8px"><span class="lnk tk_get" style="color:var(--cta);text-decoration:underline;text-underline-offset:4px">Need ${esc(u.symbol)}? Get it with SOL &rarr;</span></div>` : ""}
-    ${u && st.short ? `<div class="tk-note"><div style="flex:1;min-width:0"><div style="color:var(--cta)">Not enough ${esc(u.symbol)}.</div><div class="sm" style="font-size:13px">You need ${st.short.need} ${esc(u.symbol)}, you have ${st.short.have} ${esc(u.symbol)}.</div></div><div class="btn tk_get" style="font-size:16px;padding:8px 14px">Get ${esc(u.symbol)} with SOL</div></div>` : ""}
+    ${u && st.short ? `<div class="tk-note" id="tk_short_note"><div style="flex:1;min-width:0"><div style="color:var(--cta)">Not enough ${esc(u.symbol)}.</div><div class="sm" style="font-size:13px">You need ${esc(st.short.need)} ${esc(u.symbol)}, you have ${esc(st.short.have)} ${esc(u.symbol)}.</div></div><div class="btn tk_get" style="font-size:16px;padding:8px 14px">Get ${esc(u.symbol)} with SOL</div></div>` : ""}
     <div style="margin-top:12px;border:1px solid var(--line)" class="sm" id="tk_fees">${feesHtml()}</div>
     <div class="sm" style="margin-top:8px">${sol ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the launch fee is not charged." : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
     ${u ? `<div class="sm" style="margin-top:8px;border-top:1px dotted var(--line);padding-top:8px;line-height:1.6"><div>Not issued or custodied by inscribe.codes.</div><div>Eligibility follows the issuer's terms.</div></div>` : ""}
-    ${st.wouldFail ? `<div class="tk-note bad"><div style="color:var(--bad)">This launch would fail.</div><div style="color:var(--ink2);margin-top:2px">${esc(st.wouldFail)}</div><div class="sm" style="font-size:13px;margin-top:4px">Checked before your wallet opened. Nothing was signed or charged.</div></div>` : ""}
-    ${st.error ? `<div class="sm" style="margin-top:10px;color:var(--bad)">${esc(st.error)}</div>` : ""}
+    ${st.wouldFail ? `<div class="tk-note bad" id="tk_fail_note"><div style="color:var(--bad)">This launch would fail.</div><div style="color:var(--ink2);margin-top:2px">${esc(st.wouldFail)}</div><div class="sm" style="font-size:13px;margin-top:4px">Checked before your wallet opened. Nothing was signed or charged.</div></div>` : ""}
+    ${st.error ? `<div class="sm" id="tk_err_note" style="margin-top:10px;color:var(--bad)">${esc(st.error)}</div>` : ""}
     ${st.checking
       ? `<div class="ttyspin sm" style="margin-top:12px;border:1px solid var(--line);text-align:center;padding:13px 0">Checking the launch…</div>`
       : `<button id="tk_launch" class="cta" style="width:100%;margin-top:12px;text-align:center">${esc(launchLabel())}</button>`}
@@ -611,9 +643,10 @@ function doneHtml() {
 
 // ── wiring + flow ───────────────────────────────────────────────────────────
 function wireModalClose(modal, locked) {
-  for (const el of modal.querySelectorAll(".tk_close")) el.onclick = () => { st.open = false; modal.innerHTML = ""; };
+  const close = () => { checkSeq++; st.open = false; st.checking = false; modal.innerHTML = ""; };
+  for (const el of modal.querySelectorAll(".tk_close")) el.onclick = () => { if (!locked) close(); };
   const back = modal.querySelector(".tk_backdrop");
-  if (back && !locked) back.onclick = (e) => { if (e.target === back) { st.open = false; modal.innerHTML = ""; } };
+  if (back && !locked) back.onclick = (e) => { if (e.target === back) close(); };
 }
 
 function wireModalEvents(root, modal) {
@@ -634,7 +667,9 @@ function wireModalEvents(root, modal) {
   if (clear) clear.onclick = () => { st.picked = null; paintModal(root); };
   const again = modal.querySelector(".tk_again");
   if (again) again.onclick = () => {
+    checkSeq++;
     st.phase = "menu"; st.picked = null; st.staged = null; st.text = ""; st.ascii = { dataUrl: null, font: 8, spacing: -2, out: "" };
+    st.name = ""; st.symbol = ""; st.desc = ""; st.buy = ""; st.xlink = ""; st.pair = ""; st.short = null; st.wouldFail = null; st.metaDone = null;
     st.srcSig = null; st.srcKind = null; st.result = null; st.error = null; st.progress = 0;
     paintModal(root);
   };
@@ -643,9 +678,18 @@ function wireModalEvents(root, modal) {
   const launch = modal.querySelector("#tk_launch");
   if (launch) launch.onclick = () => { readForm(modal); if (!st.name || !st.symbol) { st.error = "name and symbol are required"; return paintModal(root); } startLaunch(root); };
   const back = modal.querySelector("#tk_back");
-  if (back) back.onclick = () => { readForm(modal); st.phase = "menu"; paintModal(root); };
-  // The symbol and the opening buy show up in the pair line, the fee table and
-  // the button as they are typed; a new pair redraws the form.
+  if (back) back.onclick = () => { checkSeq++; st.checking = false; readForm(modal); st.phase = "menu"; paintModal(root); };
+  // Keep form fields synced and clear stale preflight banners as the user edits.
+  const clearNotes = (clearShort) => {
+    if (clearShort) { st.short = null; const s = modal.querySelector("#tk_short_note"); if (s) s.remove(); }
+    const f = modal.querySelector("#tk_fail_note"); if (f) f.remove();
+    const e = modal.querySelector("#tk_err_note"); if (e) e.remove();
+    if (launch) launch.textContent = launchLabel();
+  };
+  for (const id of ["#tk_name", "#tk_desc", "#tk_x"]) {
+    const input = modal.querySelector(id);
+    if (input) input.oninput = () => { readForm(modal); clearNotes(false); };
+  }
   for (const id of ["#tk_sym", "#tk_buy"]) {
     const input = modal.querySelector(id);
     if (input) input.oninput = () => {
@@ -653,17 +697,29 @@ function wireModalEvents(root, modal) {
       modal.querySelector("#tk_pairbase").textContent = "$" + (st.symbol || "TOKEN");
       modal.querySelector("#tk_pairnote").innerHTML = pairNote();
       modal.querySelector("#tk_fees").innerHTML = feesHtml();
-      if (launch) launch.textContent = launchLabel();
+      clearNotes(id === "#tk_buy");
     };
   }
   const setPair = (mint) => {
     readForm(modal);
     st.pair = mint; st.buy = ""; st.short = null;
-    if (mint && !st.usd[mint]) usdPrice(mint).then((p) => { if (p) { st.usd[mint] = p; if (st.pair === mint && st.phase === "form") paintModal(root); } });
+    if (mint && !st.usd[mint]) usdPrice(mint).then((p) => {
+      if (!p) return;
+      st.usd[mint] = p;
+      if (st.pair !== mint || st.phase !== "form") return;
+      const u = picked();
+      const strip = root.querySelector("#tk_strip_usd");
+      if (strip && u) strip.textContent = "1 " + u.symbol + " ≈ " + fmtUsd(p);
+      const fees = root.querySelector("#tk_fees");
+      if (fees) fees.innerHTML = feesHtml();
+    });
     paintModal(root);
   };
   const prov = modal.querySelector("#tk_prov");
-  if (prov) prov.onchange = () => setPair(prov.value ? st.pairs[0].mint : "");
+  if (prov) prov.onchange = () => {
+    const match = prov.value ? st.pairs.find((x) => pairIssuer(x) === prov.value) : null;
+    setPair(match ? match.mint : "");
+  };
   const pair = modal.querySelector("#tk_pair");
   if (pair) pair.onchange = () => setPair(pair.value);
   for (const get of modal.querySelectorAll(".tk_get")) get.onclick = () => { readForm(modal); getPairToken(root); };
@@ -682,11 +738,11 @@ function refreshEstimate(modal) {
 // Copy what is typed in the form into the state. Anything that was wrong with
 // the last attempt no longer describes the form once it changes.
 function readForm(modal) {
-  st.name = ((modal.querySelector("#tk_name") || {}).value || st.name).trim();
-  st.symbol = ((modal.querySelector("#tk_sym") || {}).value || "").toUpperCase().trim();
+  const n = modal.querySelector("#tk_name"); if (n) st.name = n.value.trim();
+  const s = modal.querySelector("#tk_sym"); if (s) st.symbol = s.value.toUpperCase().trim();
   const d = modal.querySelector("#tk_desc"); if (d) st.desc = d.value;
-  st.buy = ((modal.querySelector("#tk_buy") || {}).value || "").trim();
-  st.xlink = ((modal.querySelector("#tk_x") || {}).value || "").trim();
+  const b = modal.querySelector("#tk_buy"); if (b) st.buy = b.value.trim();
+  const x = modal.querySelector("#tk_x"); if (x) st.xlink = x.value.trim();
   st.error = null; st.wouldFail = null;
 }
 
@@ -694,12 +750,19 @@ function readForm(modal) {
 // with what the opening buy still lacks.
 async function getPairToken(root) {
   const u = picked();
+  if (!u) return;
   const { openSwap } = await import("../nft/swap.js");
   session.wallet = st.sol.wallet;
-  const lacking = st.short ? st.short.need - st.short.have : Number(st.buy) || 0;
+  const want = st.short
+    ? (st.short.needRaw > st.short.haveRaw ? st.short.needRaw - st.short.haveRaw : 0n)
+    : Math.max(0, Math.ceil((Number(st.buy) > 0 ? Number(st.buy) : 0) * 10 ** u.decimals));
   openSwap({
-    host: root.querySelector("#tk_swap"), cur: u, want: Math.ceil(lacking * 10 ** u.decimals), purpose: "launch",
-    onClose: (got) => { if (got) st.short = null; if (st.open && st.phase === "form") paintModal(root); },
+    host: root.querySelector("#tk_swap"), cur: u, want, purpose: "launch",
+    onClose: (got) => {
+      if (session.wallet && !st.sol.wallet) { st.sol.wallet = session.wallet; paintWalletPill(root); }
+      if (got) st.short = null;
+      if (st.open && st.phase === "form") paintModal(root);
+    },
   });
 }
 
@@ -826,13 +889,17 @@ async function ensureSolBurner() {
 }
 
 async function startLaunch(root) {
-  if (st.chain === "solana" && !(await checkLaunch(root))) return;
+  const chain = st.chain;
+  if (chain === "solana") {
+    if (!(await checkLaunch(root))) return;
+    if (!st.open || st.phase !== "form" || st.chain !== "solana") return;
+  }
   st.phase = "launching"; st.progress = 5; st.stepLabel = "preparing"; st.error = null;
   paintModal(root);
   try {
-    if (st.chain === "solana") await launchSolana(root);
+    if (chain === "solana") await launchSolana(root);
     else await launchHood(root);
-    st.phase = "done";
+    st.phase = "done"; st.metaDone = null;
     loadCoins(root).catch(() => {});
   } catch (e) {
     st.phase = "form";
@@ -845,27 +912,46 @@ async function startLaunch(root) {
 // would the launch itself go through? The launch is simulated with a stand-in
 // metadata address of the real one's length. Returns whether to go on.
 async function checkLaunch(root) {
-  const u = picked(), need = Number(st.buy) || 0;
+  const seq = ++checkSeq;
+  const alive = () => seq === checkSeq && st.open && st.phase === "form" && st.chain === "solana" && root.isConnected;
+  const u = picked();
   st.checking = true; st.short = null;
   paintModal(root);
   try {
-    const connection = rpcConnect();
-    if (u && need) {
-      const { tokenBalance } = await import("../../chain/token.js");
-      const { PublicKey } = await import("@solana/web3.js");
-      const have = (await tokenBalance(connection, st.sol.wallet.publicKey, new PublicKey(u.mint))) / 10 ** u.decimals;
-      if (have < need) { st.short = { need, have }; getPairToken(root); return false; }
+    if (!st.sol.wallet || !st.sol.wallet.publicKey) {
+      throw new Error("connect your Solana wallet before launching the token");
     }
-    const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
+    const { launchOnPump, parseQuoteAmount } = await import("../../chain/launch/pumpfun.js");
+    const needBn = parseQuoteAmount(st.buy || "0", u ? u.decimals : 9);
+    const connection = rpcConnect();
+    if (u && !needBn.isZero()) {
+      const [{ tokenBalance }, { PublicKey }, { units }] = await Promise.all([
+        import("../../chain/token.js"),
+        import("@solana/web3.js"),
+        import("../nft/swap.js"),
+      ]);
+      const haveRaw = BigInt(await tokenBalance(connection, st.sol.wallet.publicKey, new PublicKey(u.mint)));
+      if (!alive()) return false;
+      const needRaw = BigInt(needBn.toString());
+      if (haveRaw < needRaw) {
+        st.short = { needRaw, haveRaw, need: units(needRaw, u.decimals), have: units(haveRaw, u.decimals) };
+        getPairToken(root);
+        return false;
+      }
+    }
     await launchOnPump({ connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol, uri: metaUrl("1".repeat(88)), pair: st.pair, buy: st.buy || "0", checkOnly: true });
-    return true;
+    return alive();
   } catch (e) {
-    if (e && e.wouldFail) st.wouldFail = e.wouldFail;
-    else st.error = String((e && e.message) || e);
+    if (alive()) {
+      if (e && e.wouldFail) st.wouldFail = e.wouldFail;
+      else st.error = String((e && e.message) || e);
+    }
     return false;
   } finally {
-    st.checking = false;
-    if (st.phase === "form") paintModal(root);
+    if (seq === checkSeq) {
+      st.checking = false;
+      if (st.open && st.phase === "form") paintModal(root);
+    }
   }
 }
 
