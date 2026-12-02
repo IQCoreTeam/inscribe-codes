@@ -755,7 +755,7 @@ async function launchSolana(root) {
   const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
   st.result = await launchOnPump({
     connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol,
-    uri: metaUrl(metaSig), devBuySol: st.devBuy,
+    uri: metaUrl(metaSig), buy: (Number(st.devBuy) || 0).toFixed(9),
     onStep: (label) => liveProgress(root, Math.min(90, st.progress + 18), label),
   });
 

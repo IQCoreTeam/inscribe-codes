@@ -1,92 +1,98 @@
-// pump.fun launcher. PumpPortal trade-local returns the UNSIGNED create tx;
-// the platform fee transfer is appended into that SAME message (atomic: the
-// fee is only ever paid if the create lands), the fresh mint keypair signs,
-// then the user's wallet signs and sends. Returns { mint, sig }.
-import { Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+// pump.fun launcher, built in the browser with pump's own SDK: no outside
+// service hands us a transaction to sign. One transaction creates the coin
+// (holder rewards on, as every coin launched here), optionally makes the
+// creator's opening buy, and pays the platform fee; the fee is only ever paid if
+// the create lands. The fresh mint keypair signs, then the wallet signs and
+// sends. Returns { mint, sig }.
+//
+// A coin can trade against SOL or against another asset pump accepts as the
+// quote (a tokenized stock): `pair` is that asset's mint, and the opening buy is
+// then paid in it.
+import { ComputeBudgetProgram, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { OnlinePumpSdk, PUMP_SDK, getBuyV3TokenAmountFromQuoteAmount, newBondingCurve } from "@pump-fun/pump-sdk";
+import BN from "bn.js";
+import { confirmOrCheck } from "../burner.js";
 
-const PORTAL_URL = "https://pumpportal.fun/api/trade-local";
 const FEE_WALLET = new PublicKey("5eCDJGbuS1k5ELso8h6fnMVEJpjmrCHoX1sS92Txa9Rh");
 export const FEE_SOL = 0.069;
-const PUMP_ID = new PublicKey("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
-const CREATE_V2_DISC = [0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4];
+const WSOL = new PublicKey("So11111111111111111111111111111111111111112");
+const PACKET_BYTES = 1232; // the most one Solana transaction may weigh
+const LOOKUP_TABLE = new PublicKey("6rZuW7Kh9C5dGENPChACcyDd6vJ1KdT5XeFVEPvYb2uW");
 
-export async function launchOnPump({ connection, wallet, name, symbol, uri, devBuySol = 0, onStep = () => {} }) {
+// The mints pump accepts as a coin's quote right now, read from its program.
+export const pumpQuoteMints = async (connection) =>
+  new Set((await new OnlinePumpSdk(connection).fetchSupportedQuoteMints()).map((q) => q.mint.toBase58()));
+
+// buy: the opening buy as a decimal string in the pair's own units ("0.5").
+export async function launchOnPump({ connection, wallet, name, symbol, uri, pair = "", buy = "0", onStep = () => {} }) {
   if (!wallet || !wallet.publicKey) throw new Error("connect your Solana wallet before launching the token");
-  const owner = wallet.publicKey;
+  const user = wallet.publicKey;
+  const online = new OnlinePumpSdk(connection);
+  const quoteMint = pair ? new PublicKey(pair) : WSOL;
 
-  onStep("building the create transaction");
-  const mintKp = Keypair.generate();
-  const res = await fetch(PORTAL_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      publicKey: owner.toBase58(),
-      action: "create",
-      tokenMetadata: { name, symbol, uri },
-      mint: mintKp.publicKey.toBase58(),
-      denominatedInSol: "true",
-      amount: devBuySol,
-      slippage: 10,
-      priorityFee: 0.0005,
-      pool: "pump",
-    }),
-  });
-  if (!res.ok) throw new Error("pumpportal rejected the create (" + res.status + "): " + (await res.text()).slice(0, 200));
-  const tx = VersionedTransaction.deserialize(new Uint8Array(await res.arrayBuffer()));
+  onStep("reading pump's launch terms");
+  // resolveQuoteMint throws for a mint pump does not accept as a quote.
+  const [global, quote] = await Promise.all([online.fetchGlobal(), pair ? online.resolveQuoteMint(quoteMint) : null]);
+  if (!global.isHolderRewardEnabled) throw new Error("pump has holder rewards switched off right now; nothing was sent. try again later.");
 
-  // The create tx uses an address lookup table, so decompiling needs the
-  // resolved table accounts, and the recompile passes them back so the message
-  // stays within size.
-  const lookups = [];
-  for (const l of tx.message.addressTableLookups) {
-    const info = await connection.getAddressLookupTable(l.accountKey);
-    if (!info || !info.value) throw new Error("could not resolve the create tx lookup table " + l.accountKey.toBase58());
-    lookups.push(info.value);
+  const decimals = quote ? quote.decimals : 9;
+  const [whole, fraction = ""] = String(buy || "0").trim().split(".");
+  if (!/^\d*$/.test(whole) || !/^\d*$/.test(fraction)) throw new Error("the opening buy must be a number");
+  if (fraction.length > decimals) throw new Error("the opening buy has more decimal places than this pair allows (" + decimals + ")");
+  const quoteAmount = new BN((whole || "0") + fraction.padEnd(decimals, "0"), 10);
+  if (quoteAmount.bitLength() > 64) throw new Error("the opening buy is too large");
+
+  const mint = Keypair.generate();
+  const params = {
+    mint: mint.publicKey, name, symbol, uri, creator: user, user, mayhemMode: false, holderReward: true, creatorFeeBps: new BN(0),
+    quoteMint, quoteTokenProgram: quote ? quote.quoteTokenProgram : undefined, pumpQuote: quote && quote.pumpQuote ? quote.pumpQuote.accounts : undefined,
+  };
+  const instructions = [ComputeBudgetProgram.setComputeUnitLimit({ units: 650_000 }), await PUMP_SDK.createV2Instruction(params)];
+
+  if (!quoteAmount.isZero()) {
+    // The coin does not exist yet, so the buy is priced against the curve the
+    // create is about to open.
+    const [feeConfig, quoteControl] = await Promise.all([online.fetchFeeConfig(), quote ? online.fetchQuoteControl() : undefined]);
+    const bondingCurve = newBondingCurve(global, quoteMint, quoteControl, params.creatorFeeBps, true, quote && quote.pumpQuote ? quote.pumpQuote.curve : undefined);
+    bondingCurve.creator = user;
+    const amount = getBuyV3TokenAmountFromQuoteAmount({
+      global, feeConfig, mintSupply: global.tokenTotalSupply, bondingCurve, amount: quoteAmount, curveBaseTokenBalance: global.tokenTotalSupply,
+    });
+    if (amount.lten(0)) throw new Error("the opening buy is too small for this pair");
+    instructions.push(...(await PUMP_SDK.buyExactQuoteInV3Instructions({ ...params, bondingCurve, amount, quoteAmount, associatedUserAccountInfo: null, slippage: 0 })));
   }
-  const msg = TransactionMessage.decompile(tx.message, { addressLookupTableAccounts: lookups });
+  instructions.push(SystemProgram.transfer({ fromPubkey: user, toPubkey: FEE_WALLET, lamports: Math.round(FEE_SOL * 1e9) }));
 
-  // Holder rewards: pump's create_v2 takes trailing optional args PumpPortal
-  // omits; appending is_cashback=false + creator_fee_bps=0 + is_holder_reward=
-  // true flips the coin so fees stream to holders, permanently. The dev-buy
-  // then needs the holder creator vault: bonding_curve.creator becomes
-  // PDA("holder-rewards", mint), so the buy's creator_vault PDA derives from
-  // that instead of the wallet. (Both verified by mainnet simulation.)
-  const seed = (s) => new TextEncoder().encode(s);
-  const holderCreator = PublicKey.findProgramAddressSync([seed("holder-rewards"), mintKp.publicKey.toBuffer()], PUMP_ID)[0];
-  const holderVault = PublicKey.findProgramAddressSync([seed("creator-vault"), holderCreator.toBuffer()], PUMP_ID)[0];
-  const walletVault = PublicKey.findProgramAddressSync([seed("creator-vault"), owner.toBuffer()], PUMP_ID)[0];
-  let patched = false;
-  for (const ix of msg.instructions) {
-    const d = ix.data;
-    if (ix.programId.equals(PUMP_ID) && d.length >= 8 && CREATE_V2_DISC.every((b, i) => d[i] === b)) {
-      const d2 = new Uint8Array(d.length + 10); // +[0] +u64(0) +[1]
-      d2.set(d);
-      d2[d.length + 9] = 1;
-      ix.data = d2;
-      patched = true;
-    }
-    for (const k of ix.keys) if (k.pubkey.equals(walletVault)) k.pubkey = holderVault;
+  const block = await connection.getLatestBlockhash();
+  const message = new TransactionMessage({ payerKey: user, recentBlockhash: block.blockhash, instructions });
+  const build = (tables) => { const t = new VersionedTransaction(message.compileToV0Message(tables)); t.sign([mint]); return t; };
+  const fits = (t) => { try { return t.serialize().length <= PACKET_BYTES; } catch (e) { return false; } };
+  let tx = build([]);
+  if (!fits(tx)) {
+    // An opening buy in a token names more accounts than one transaction can
+    // list in full. The shared table shortens the ones pump always uses; it is
+    // only trusted while frozen (no authority, so its entries can never change),
+    // and it cannot add or alter an instruction, only abbreviate addresses.
+    const table = (await connection.getAddressLookupTable(LOOKUP_TABLE)).value;
+    if (table && table.isActive() && !table.state.authority) tx = build([table]);
   }
-  if (!patched) throw new Error("could not enable holder rewards: the create instruction did not match create_v2. launch aborted before any signature; retry.");
+  if (!fits(tx)) throw new Error("this launch does not fit in one transaction; nothing was sent");
 
-  msg.instructions.push(SystemProgram.transfer({ fromPubkey: owner, toPubkey: FEE_WALLET, lamports: Math.round(FEE_SOL * 1e9) }));
-  const withFee = new VersionedTransaction(msg.compileToV0Message(lookups));
-  withFee.sign([mintKp]);
+  // A launch that would fail says so here, before the wallet is asked.
+  onStep("checking the launch before your wallet opens");
+  const { value } = await connection.simulateTransaction(tx);
+  if (value.err) {
+    const why = (value.logs || []).filter((l) => /Error Message|insufficient/i.test(l)).pop();
+    throw new Error("this launch would fail, so nothing was sent: " + (why ? why.replace(/^.*Error Message: /, "") : JSON.stringify(value.err)));
+  }
 
   onStep("approve the transaction in your wallet");
-  const sent = await wallet.signAndSendTransaction(withFee);
+  const sent = await wallet.signAndSendTransaction(tx);
   const sig = (sent && sent.signature) || sent;
 
   onStep("confirming on solana");
-  // Poll instead of confirmTransaction: PumpPortal picked the blockhash, and
-  // polling survives RPC websocket hiccups.
-  for (let i = 0; i < 40; i++) {
-    const st = (await connection.getSignatureStatuses([sig])).value[0];
-    if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
-      if (st.err) throw new Error("transaction failed on chain: " + JSON.stringify(st.err));
-      return { mint: mintKp.publicKey.toBase58(), sig };
-    }
-    await new Promise((r) => setTimeout(r, 1500));
+  if (!(await confirmOrCheck(connection, sig, block.blockhash, block.lastValidBlockHeight))) {
+    throw new Error("the launch transaction did not confirm in time; check " + sig + " on an explorer before retrying");
   }
-  throw new Error("the launch transaction did not confirm in time; check " + sig + " on an explorer before retrying");
+  return { mint: mint.publicKey.toBase58(), sig };
 }

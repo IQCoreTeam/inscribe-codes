@@ -11,9 +11,25 @@
 <link rel="stylesheet" href="src/styles/base.css">
 <!-- The SDKs read process.env at load; the shim must precede any module. -->
 <script>window.process = { env: {} };</script>
+<!-- pump's SDK reaches the same libraries through several versions on the CDN.
+     The URL entries below fold each of them onto one copy: two copies of
+     web3.js or buffer-layout in one page do not recognise each other's objects. -->
 <script type="importmap">
 {
   "imports": {
+    "@pump-fun/pump-sdk": "https://cdn.jsdelivr.net/npm/@pump-fun/pump-sdk@4.1.0/+esm",
+    "bn.js": "https://cdn.jsdelivr.net/npm/bn.js@5.2.5/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.32.0/+esm": "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.95.3/+esm": "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.0/+esm": "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.98.4/+esm": "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/buffer-layout@3.0.0/+esm": "https://cdn.jsdelivr.net/npm/@solana/buffer-layout@4.0.1/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/buffer-layout@4.0.0/+esm": "https://cdn.jsdelivr.net/npm/@solana/buffer-layout@4.0.1/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/buffer-layout-utils@0.3.0/+esm": "https://cdn.jsdelivr.net/npm/@solana/buffer-layout-utils@0.2.0/+esm",
+    "https://cdn.jsdelivr.net/npm/@solana/spl-token@0.4.14/+esm": "https://cdn.jsdelivr.net/npm/@solana/spl-token@0.4.15/+esm",
+    "https://cdn.jsdelivr.net/npm/bn.js@5.2.0/+esm": "https://cdn.jsdelivr.net/npm/bn.js@5.2.5/+esm",
+    "https://cdn.jsdelivr.net/npm/bn.js@5.2.1/+esm": "https://cdn.jsdelivr.net/npm/bn.js@5.2.5/+esm",
+    "https://cdn.jsdelivr.net/npm/bn.js@5.2.2/+esm": "https://cdn.jsdelivr.net/npm/bn.js@5.2.5/+esm",
     "@solana/web3.js": "https://cdn.jsdelivr.net/npm/@solana/web3.js@1.99.0/+esm",
     "@iqlabs-official/solana-sdk": "https://cdn.jsdelivr.net/npm/@iqlabs-official/solana-sdk@0.3.7/+esm",
     "@iqlabs-official/ethereum-sdk": "https://cdn.jsdelivr.net/npm/@iqlabs-official/ethereum-sdk@0.4.3/+esm",
