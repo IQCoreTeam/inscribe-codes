@@ -25,9 +25,21 @@ export function setRpc(url) {
 // drop it and reload on the default, once per load. The default is keyless and
 // CORS-open, so it never trips this. web3 captures a fetch at its own import, so
 // the Connection must be given this one explicitly (a global patch is too late).
+//
+// A public RPC sometimes drops a request outright when several arrive at once
+// (the browser sees "Failed to fetch"). Such a request is sent again, at most
+// RETRY_WAITS.length times; repeating one is safe because a read changes
+// nothing and a signed transaction lands once however often it is sent.
+const RETRY_WAITS = [500, 1500, 3000];
 let rpcDropped = false;
 async function rpcFetch(url, opts) {
-  const res = await fetch(url, opts);
+  let res;
+  for (let attempt = 0; ; attempt++) {
+    try { res = await fetch(url, opts); break; } catch (e) {
+      if (attempt === RETRY_WAITS.length) throw e;
+      await new Promise((r) => setTimeout(r, RETRY_WAITS[attempt]));
+    }
+  }
   if (!rpcDropped && hasOwnRpc() && (res.status === 403 || res.status === 401)) {
     rpcDropped = true;
     setRpc(null);

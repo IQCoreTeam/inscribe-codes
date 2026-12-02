@@ -42,7 +42,7 @@ const st = {
   // offered: the stock tokens this visitor may see (empty where they are not
   // offered); pairs: those of them pump accepts as a pair right now.
   pair: "", offered: [], pairs: [], usd: {}, filter: "all",
-  checking: false, short: null, wouldFail: null,
+  checking: false, short: null, wouldFail: null, metaDone: null,
   result: null, error: null, progress: 0, stepLabel: "",
   coins: [], priced: {}, info: {},
 };
@@ -896,7 +896,11 @@ async function launchSolana(root) {
 
   liveProgress(root, 10, "inscribing the coin metadata");
   const { inscribeMeta, inscribeRow } = await import("../../chain/feed.js");
-  const { sig: metaSig } = await inscribeMeta({ connection, wallet: st.sol.wallet, burner, json: JSON.stringify(meta) });
+  // A launch that stopped after this step is tried again with the metadata
+  // already on chain, as long as the form still says the same thing.
+  const json = JSON.stringify(meta);
+  if (!st.metaDone || st.metaDone.json !== json) st.metaDone = { json, sig: (await inscribeMeta({ connection, wallet: st.sol.wallet, burner, json })).sig };
+  const metaSig = st.metaDone.sig;
   try { fetch(metaUrl(metaSig), { mode: "no-cors" }); } catch (e) {}
 
   liveProgress(root, 35, "creating the coin on pump.fun");
