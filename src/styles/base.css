@@ -172,6 +172,12 @@ img { display: block; }
 .mint { color: #8dffa0; }
 
 /* ── token board: chart modal, info pane + chart (Board v5) ── */
+.tk-box { border: 1px solid var(--line); padding: 9px 12px; font: 400 16px "Jersey 15", monospace; color: var(--ink); white-space: nowrap; }
+.tk-strip { margin-top: 8px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border: 1px solid var(--line); padding: 8px 10px; font: 400 16px "Jersey 15", monospace; }
+.tk-note { margin-top: 8px; border: 1px solid var(--cta); padding: 10px 12px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; font: 400 16px "Jersey 15", monospace; }
+.tk-note.bad { border-color: var(--bad); display: block; }
+.tk-new { margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 400 16px/1.4 "Jersey 15", monospace; color: var(--ink2); }
+.tk-new > b { border: 1px solid var(--cta); color: var(--cta); font: 400 9px/1.6 "Silkscreen", monospace; padding: 1px 6px; }
 .tk-list-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
 #tk_cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); gap: 12px; padding: 14px; }
 #tk_cards > * { min-width: 0; }
@@ -611,6 +617,9 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
 /* Ticker chip: dot + ticker, the issuer on hover. */
 .cur { position: relative; display: inline-flex; align-items: center; gap: 5px; font: 400 13px/1.4 "Jersey 15", monospace; letter-spacing: 0.08em; color: var(--tc, #ffb347); white-space: nowrap; cursor: default; }
 .cur::before { content: ""; flex: 0 0 auto; width: 9px; height: 9px; border-radius: 50%; background: var(--tc, #ffb347); }
+/* The token's own logo, when the backend has one: the chip carries "ic" and --ic. */
+.cur.ic { gap: 7px; }
+.cur.ic::before { width: 16px; height: 16px; background: var(--tc, #ffb347) var(--ic) center / cover no-repeat; box-shadow: 0 0 0 1px var(--bg), 0 0 0 2px var(--tc, #ffb347); }
 .cur i { display: none; position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 6; font: 400 9px/1.6 "Silkscreen", monospace; font-style: normal; letter-spacing: 0; color: var(--ink2); background: var(--bg); border: 1px solid var(--tc, #ffb347); padding: 2px 7px; white-space: nowrap; }
 .cur:hover i { display: block; }
 .cur.tr i { left: auto; right: 0; }

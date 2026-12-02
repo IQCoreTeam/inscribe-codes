@@ -9,7 +9,10 @@ import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
 import { readTokenPages, readMine, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
-import { marketRows, tradeUrl, tradeLabel } from "../../services/markets.js";
+import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
+import { currencies } from "../../services/nft-backend.js";
+import { tickerChip } from "../../ui/cur.js";
+import { session } from "../nft/session.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { estimateCost } from "../../chain/burner.js";
 import { nav, paintWalletPill as paintNavWallet } from "../../ui/nav.js";
@@ -21,13 +24,10 @@ const SDK_DOCS = "https://iqlabs.mintlify.app/docs-typescript";
 
 // The only place the two chains differ.
 const CHAINS = {
-  solana: { label: "SOLANA", market: "solana", venue: "pump.fun", devBuy: true,
-    feeLine: [["platform fee", "0.069 SOL"]],
-    totalFor: (devBuy) => "~" + (0.069 + devBuy + 0.003).toFixed(3) + " SOL" },
-  hood: { label: "ROBINHOOD", market: "robinhood", venue: "Pons", devBuy: false,
-    feeLine: [["pons launch fee", "0.0005 ETH"]],
-    totalFor: () => "~0.0015 ETH + gas" },
+  solana: { label: "SOLANA", market: "solana", venue: "pump.fun", base: "SOL" },
+  hood: { label: "ROBINHOOD", market: "robinhood", venue: "Pons", base: "ETH" },
 };
+const IQ_FEE_SOL = 0.069, NETWORK_SOL = 0.003; // the launch fee, and what the coin's own accounts cost
 
 const st = {
   chain: "solana",
@@ -37,11 +37,19 @@ const st = {
   text: "", staged: null, picked: null,
   ascii: { dataUrl: null, font: 8, spacing: -2, out: "" },
   srcSig: null, srcKind: null,
-  name: "", symbol: "", desc: "", devBuy: 0, xlink: "",
+  name: "", symbol: "", desc: "", buy: "", xlink: "",
+  // pair: the mint the coin trades against ("" = the chain's own currency).
+  // offered: the stock tokens this visitor may see (empty where they are not
+  // offered); pairs: those of them pump accepts as a pair right now.
+  pair: "", offered: [], pairs: [], usd: {}, filter: "all",
+  checking: false, short: null, wouldFail: null,
   result: null, error: null, progress: 0, stepLabel: "",
   coins: [], priced: {}, info: {},
 };
 const ch = () => CHAINS[st.chain];
+// The stock token a coin trades against, or null for the chain's own currency.
+const pairOf = (c) => (st.chain === "solana" && c.pair && st.offered.find((u) => u.mint === c.pair)) || null;
+const picked = () => pairOf({ pair: st.pair });
 
 export async function mount(root) {
   root.innerHTML = `
@@ -54,16 +62,17 @@ ${nav("token")}
       <div style="flex:1 1 260px;min-width:0">
         <div class="hero" style="font-size:22px" data-tty>Launch a token from an on-chain inscription.</div>
         <div class="sm" style="margin-top:4px;line-height:1.6">Inscribe an image, text, anything, or pick one you already own. Name it, launch it. The coin page links back to the on-chain original forever.</div>
+        <div id="tk_new" class="tk-new" hidden></div>
       </div>
       <button class="cta" id="tk_open" style="flex:0 0 auto">&rarr; Launch a token</button>
     </div>
     <div id="tk_tip" style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--line)"><span class="sm">Click any token to see its chart.</span><span class="sm lnk" id="tk_tipx" style="padding:0 4px">x</span></div>
-    <div class="tk-list-head"><span class="sm">Recent launches</span><span class="sm tk-chart-hint">click a card for the chart</span></div>
+    <div class="tk-list-head"><span class="sm">Recent launches</span><span style="display:flex;gap:12px;align-items:baseline"><span class="sm tk-chart-hint">click a card for the chart</span><select class="csel" id="tk_filter" hidden style="padding:4px 32px 4px 10px"></select></span></div>
     <div id="tk_cards" class="ttyrows">${skeleton(6, "tk")}</div>
     <p class="sm" style="margin:0;padding:10px 14px;border-top:1px solid var(--line)">Tokens launched from the feed, biggest first. Prices refresh every 30 seconds when available.</p>
   </div>
 </div>
-<div id="tk_modal"></div>`;
+<div id="tk_modal"></div><div id="tk_swap"></div>`;
 
   typeLabels(root);
   // ?chain=hood (or robinhood) opens the Robinhood board directly; the board
@@ -77,6 +86,8 @@ ${nav("token")}
   }
   paintChainNav(root);
   wireWallet(root);
+  loadPairs(root);
+  root.querySelector("#tk_filter").onchange = (e) => { st.filter = e.target.value; paintCards(root); };
   root.querySelector("#tk_open").onclick = () => { st.open = true; st.phase = "menu"; st.error = null; paintModal(root); };
   const tipx = root.querySelector("#tk_tipx");
   if (tipx) tipx.onclick = () => { const t = root.querySelector("#tk_tip"); if (t) t.remove(); };
@@ -100,6 +111,38 @@ ${nav("token")}
 
 }
 
+// Stock pairs: what the backend offers this visitor, narrowed to what pump
+// accepts as a pair. Both are empty in a region where stocks are not offered,
+// and every stock control on this page is drawn from them.
+async function loadPairs(root) {
+  st.offered = await currencies();
+  if (!st.offered.length || !root.isConnected) return;
+  paintPairUi(root);
+  if (st.coins.length) paintCards(root);
+  try {
+    const { pumpQuoteMints } = await import("../../chain/launch/pumpfun.js");
+    const accepted = await pumpQuoteMints(rpcConnect());
+    st.pairs = st.offered.filter((u) => accepted.has(u.mint));
+  } catch (e) { console.warn("[pairs] pump's pair list is unavailable:", e.message); }
+  if (!root.isConnected) return;
+  paintPairUi(root);
+  if (st.open && st.phase === "form") paintModal(root);
+}
+
+// The hero's stock line and the pair filter above the cards.
+function paintPairUi(root) {
+  const on = st.chain === "solana" && st.offered.length > 0;
+  const line = root.querySelector("#tk_new"), filter = root.querySelector("#tk_filter");
+  line.hidden = !(on && st.pairs.length);
+  if (!line.hidden) line.innerHTML = `<b>NEW</b><span>Trade it against SOL, or against a tokenized stock.</span>${st.pairs.slice(0, 3).map((u) => tickerChip(u)).join("")}<span class="sm">${st.pairs.length > 3 ? "+ more, " : ""}with ${esc(st.pairs[0].issuer)}</span>`;
+  filter.hidden = !on;
+  if (!on) return;
+  const used = st.offered.filter((u) => st.coins.some((c) => c.pair === u.mint));
+  if (st.filter !== "all" && st.filter !== "stock" && st.filter !== "base" && !used.some((u) => u.mint === st.filter)) st.filter = "all";
+  filter.innerHTML = [["all", "Any pair"], ["stock", "Stock pairs"], ["base", "SOL"], ...used.map((u) => [u.mint, u.symbol + (u.name ? " · " + u.name : "")])]
+    .map(([v, label]) => `<option value="${esc(v)}" ${st.filter === v ? "selected" : ""}>${esc(label)}</option>`).join("");
+}
+
 function paintChainNav(root) {
   if (st.chain === "hood") document.body.setAttribute("data-net", "hood");
   else document.body.removeAttribute("data-net");
@@ -116,8 +159,9 @@ function switchChain(root, chain) {
   st.chain = chain;
   st.open = false; st.picked = null; st.staged = null;
   st.sol.mine = null; st.hood.mine = null;
-  st.coins = []; st.priced = {};
+  st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
   paintChainNav(root);
+  paintPairUi(root);
   paintWalletPill(root);
   root.querySelector("#tk_modal").innerHTML = "";
   root.querySelector("#tk_cards").innerHTML = skeleton(6, "tk");
@@ -180,6 +224,8 @@ async function loadCoins(root) {
   if (!current()) return;
   st.coins = coins;
   paintCards(root, true);
+  paintPairUi(root);
+  for (const u of new Set(coins.map(pairOf))) if (u && !st.usd[u.mint]) usdPrice(u.mint).then((p) => { if (p) { st.usd[u.mint] = p; paintCards(root); } });
   if (!coins.length) return;
   const priced = await marketRows(CHAINS[chain].market, coins.map(c => c.mint));
   if (!current()) return;
@@ -192,9 +238,12 @@ function paintCards(root, pricingPending = false) {
   if (!el || !root.isConnected) return;
   root.querySelector("#tk_count").textContent = st.coins.length + " LAUNCHED · " + ch().label;
   if (!st.coins.length) { el.innerHTML = '<span class="sm">no launches yet on ' + ch().label.toLowerCase() + '. be the first.</span>'; return; }
-  const sorted = st.coins.slice().sort((a, b) => ((st.priced[b.mint] || {}).mcap || 0) - ((st.priced[a.mint] || {}).mcap || 0));
+  const shown = st.filter === "all" ? st.coins : st.coins.filter((c) => { const u = pairOf(c); return st.filter === "stock" ? !!u : st.filter === "base" ? !u : !!u && u.mint === st.filter; });
+  if (!shown.length) { el.innerHTML = '<span class="sm">no launches with this pair yet.</span>'; return; }
+  const sorted = shown.slice().sort((a, b) => ((st.priced[b.mint] || {}).mcap || 0) - ((st.priced[a.mint] || {}).mcap || 0));
   el.innerHTML = sorted.map((c) => {
     const p = st.priced[c.mint] || {};
+    const u = pairOf(c), inPair = u && st.usd[u.mint];
     const live = Number(p.mcap) > 0;
     const price = Number(p.priceUsd);
     const hasPrice = hasMarketPrice(p);
@@ -205,9 +254,9 @@ function paintCards(root, pricingPending = false) {
       </div>
       <div style="padding:9px 10px 10px">
         <div style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 16px 'Jersey 15',monospace">${esc(c.name || "")}</div>
-        <div class="sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">$${esc(c.symbol || "?")}</div>
+        <div class="sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">$${esc(c.symbol || "?")} ${u ? tickerChip(u, "") : ""}</div>
         <div style="margin-top:6px;display:flex;justify-content:space-between;align-items:baseline"><span class="hero" style="font-size:22px">${live ? fmtUsd(p.mcap) : "-"}</span><span class="sm">MC</span></div>
-        <div class="sm" style="margin-top:6px">${hasPrice ? "$" + price.toPrecision(4) : "&nbsp;"}</div>
+        <div class="sm${inPair ? " t-" + esc(u.symbol) : ""}" style="margin-top:6px${inPair ? ";color:var(--tc,#ffb347)" : ""}">${!hasPrice ? "&nbsp;" : inPair ? (price / st.usd[u.mint]).toPrecision(4) + " " + esc(u.symbol) : "$" + price.toPrecision(4)}</div>
         <div class="sm" style="margin-top:4px;color:${hasPrice ? "var(--mut)" : "var(--cta)"}">${hasPrice ? esc(p.via || "") : pricingPending ? "Loading price…" : "No price data"}</div>
       </div>
     </div>`;
@@ -282,7 +331,8 @@ function infoHtml(c, p, chain, info) {
     : `<div class="tk_kv" title="${esc(v)}"><span class="lab">${label}</span><span>${esc(v)}</span></div>`).join("");
   // On-chain record: the mint, then every attribute the metadata carries.
   const viewer = (sig) => "https://iqlabs.dev/?menu=" + (chain.market === "solana" ? "codein" : "hoodin") + "&post=" + sig;
-  const kvRows = [["mint", c.mint, null], ...info.attributes.map(([k, v]) => [k, v, k === "inscription tx" ? viewer(v) : k === "metadata inscription" ? metaUrl(v) : null])]
+  const u = pairOf(c);
+  const kvRows = [...(u || !c.pair ? [["pair", "$" + (c.symbol || "?") + " / " + (u ? u.symbol : chain.base), null]] : []), ...(u ? [["quote", u.symbol + (u.issuer ? " (" + u.issuer + ")" : ""), null]] : []), ["mint", c.mint, null], ...info.attributes.map(([k, v]) => [k, v, k === "inscription tx" ? viewer(v) : k === "metadata inscription" ? metaUrl(v) : null])]
     .filter(([, v]) => v != null && v !== "")
     .map(([k, v, href]) => href
       ? `<a class="tk_link" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(v)}"><span class="lab">${esc(k)}</span><span>${esc(v)} ↗</span></a>`
@@ -487,27 +537,58 @@ function progressHtml() {
     <div class="sm" style="margin-top:10px">&gt; keep this tab open until every part lands. ${st.chain === "solana" ? "One approval funds a burner key; everything else signs itself, and leftover sweeps back." : "The burner uploads the batches; you sign 3 small clean transactions, and leftover sweeps back."}</div>`;
 }
 
+// The opening buy line of the fee table, the total, and the launch button's
+// label: the parts of the form that follow the symbol and the buy as typed.
+function feesHtml() {
+  const u = picked(), buy = Number(st.buy) || 0, unit = u ? u.symbol : "SOL";
+  const usd = u && st.usd[u.mint] && buy ? ` <span class="approx">≈ ${fmtUsd(buy * st.usd[u.mint])}</span>` : "";
+  const rows = st.chain === "solana"
+    ? [["IQ launch fee", IQ_FEE_SOL + " SOL"], ["opening buy", (buy || 0) + " " + esc(unit) + usd],
+       ["total", u ? "~" + (IQ_FEE_SOL + NETWORK_SOL).toFixed(3) + " SOL + " + buy + " " + esc(unit) : "~" + (IQ_FEE_SOL + NETWORK_SOL + buy).toFixed(3) + " SOL"]]
+    : [["pons launch fee", "0.0005 ETH"], ["total", "~0.0015 ETH + gas"]];
+  return rows.map(([k, v], i) => `<div class="kv" style="padding:6px 12px"><span${i === rows.length - 1 ? ' style="color:var(--ink)"' : ""}>${k}</span><span style="color:var(--acc)">${v}</span></div>`).join("");
+}
+const launchLabel = () => (st.wouldFail ? "Check again" : "Launch on " + ch().venue + (picked() ? " · $" + (st.symbol || "TOKEN") + " / " + picked().symbol : ""));
+const pairNote = () => (picked() ? "$" + esc(st.symbol || "TOKEN") + " is priced and traded in " + esc(picked().symbol) + ", on the curve and after it graduates. " : "") + "The pair can't be changed after launch.";
+
 function formHtml() {
-  const devBuy = Number(st.devBuy) || 0;
-  const fees = [...ch().feeLine, ...(ch().devBuy ? [["dev buy", devBuy + " SOL"]] : []), ["total", ch().totalFor(devBuy)]];
+  const u = picked(), sol = st.chain === "solana";
+  const field = "width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px";
   return `
     <div class="big" data-tty>Step 2 of 2: name it and launch</div>
     <div class="tk_row" style="display:flex;gap:10px;margin-top:14px">
-      <div style="flex:1"><div class="sm">Name</div><input id="tk_name" value="${esc(st.name)}" style="width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px"></div>
-      <div style="flex:0 0 140px"><div class="sm">Symbol</div><input id="tk_sym" value="${esc(st.symbol)}" maxlength="10" style="width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px"></div>
+      <div style="flex:1"><div class="sm">Name</div><input id="tk_name" value="${esc(st.name)}" style="${field}"></div>
+      <div style="flex:0 0 140px"><div class="sm">Symbol</div><input id="tk_sym" value="${esc(st.symbol)}" maxlength="10" style="${field}"></div>
     </div>
     <div class="sm" style="margin-top:10px">Description</div>
-    <textarea id="tk_desc" style="width:100%;box-sizing:border-box;min-height:54px;resize:vertical;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:16px;padding:9px 10px">${esc(st.desc)}</textarea>
-    <div class="tk_row" style="display:flex;gap:10px;margin-top:10px">
-      ${ch().devBuy ? `<div style="flex:0 0 180px"><div class="sm">Initial dev buy (SOL)</div><input id="tk_buy" value="${st.devBuy || ""}" placeholder="0" style="width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px"></div>` : ""}
-      <div style="flex:1"><div class="sm">X link (optional)</div><input id="tk_x" value="${esc(st.xlink)}" placeholder="https://x.com/..." style="width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px"></div>
+    <textarea id="tk_desc" style="${field};min-height:54px;resize:vertical;font-size:16px">${esc(st.desc)}</textarea>
+    <div style="margin-top:12px">
+      <div class="sm">Trading pair</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:4px">
+        <span class="tk-box" id="tk_pairbase">$${esc(st.symbol || "TOKEN")}</span>
+        <span class="big" style="color:var(--mut)">/</span>
+        ${sol && st.pairs.length
+          ? `<select class="csel" id="tk_prov" style="flex:0 1 230px"><option value="">Solana (SOL)</option><option value="stock" ${u ? "selected" : ""}>${esc(st.pairs[0].issuer)}</option></select>`
+          : `<span class="tk-box">${ch().base}</span>`}
+        ${u ? `<select class="csel" id="tk_pair" style="flex:0 1 230px">${st.pairs.map((x) => `<option value="${esc(x.mint)}" ${x.mint === u.mint ? "selected" : ""}>${esc(x.symbol + (x.name ? " · " + x.name : ""))}</option>`).join("")}</select>` : ""}
+      </div>
+      ${u ? `<div class="tk-strip">${tickerChip(u, "")}<span class="sm">${st.usd[u.mint] ? "1 " + esc(u.symbol) + " ≈ " + fmtUsd(st.usd[u.mint]) : ""}</span><span style="margin-left:auto;color:var(--ink2)">Stock pairs with ${esc(u.issuer)}</span></div>` : ""}
+      <div class="sm" id="tk_pairnote" style="margin-top:6px;line-height:1.6">${pairNote()}</div>
     </div>
-    <div style="margin-top:12px;border:1px solid var(--line)" class="sm">
-      ${fees.map(([k, v]) => `<div class="kv" style="padding:6px 12px"><span>${k}</span><span style="color:var(--acc)">${v}</span></div>`).join("")}
+    <div class="tk_row" style="display:flex;gap:10px;margin-top:12px">
+      ${sol ? `<div style="flex:0 0 250px"><div class="sm">Opening buy (${esc(u ? u.symbol : "SOL")})</div><input id="tk_buy" inputmode="decimal" value="${esc(st.buy)}" placeholder="0" style="${field}"></div>` : ""}
+      <div style="flex:1"><div class="sm">X link (optional)</div><input id="tk_x" value="${esc(st.xlink)}" placeholder="https://x.com/..." style="${field}"></div>
     </div>
-    <div class="sm" style="margin-top:8px">${st.chain === "solana" ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the platform fee is not charged." : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
+    ${u && !st.short ? `<div class="sm" style="margin-top:8px"><span class="lnk tk_get" style="color:var(--cta);text-decoration:underline;text-underline-offset:4px">Need ${esc(u.symbol)}? Get it with SOL &rarr;</span></div>` : ""}
+    ${u && st.short ? `<div class="tk-note"><div style="flex:1;min-width:0"><div style="color:var(--cta)">Not enough ${esc(u.symbol)}.</div><div class="sm" style="font-size:13px">You need ${st.short.need} ${esc(u.symbol)}, you have ${st.short.have} ${esc(u.symbol)}.</div></div><div class="btn tk_get" style="font-size:16px;padding:8px 14px">Get ${esc(u.symbol)} with SOL</div></div>` : ""}
+    <div style="margin-top:12px;border:1px solid var(--line)" class="sm" id="tk_fees">${feesHtml()}</div>
+    <div class="sm" style="margin-top:8px">${sol ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the launch fee is not charged." : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
+    ${u ? `<div class="sm" style="margin-top:8px;border-top:1px dotted var(--line);padding-top:8px;line-height:1.6"><div>Not issued or custodied by inscribe.codes.</div><div>Eligibility follows the issuer's terms.</div></div>` : ""}
+    ${st.wouldFail ? `<div class="tk-note bad"><div style="color:var(--bad)">This launch would fail.</div><div style="color:var(--ink2);margin-top:2px">${esc(st.wouldFail)}</div><div class="sm" style="font-size:13px;margin-top:4px">Checked before your wallet opened. Nothing was signed or charged.</div></div>` : ""}
     ${st.error ? `<div class="sm" style="margin-top:10px;color:var(--bad)">${esc(st.error)}</div>` : ""}
-    <button id="tk_launch" class="cta" style="width:100%;margin-top:12px;text-align:center">Launch on ${ch().venue}</button>
+    ${st.checking
+      ? `<div class="ttyspin sm" style="margin-top:12px;border:1px solid var(--line);text-align:center;padding:13px 0">Checking the launch…</div>`
+      : `<button id="tk_launch" class="cta" style="width:100%;margin-top:12px;text-align:center">${esc(launchLabel())}</button>`}
     <div class="sm lnk" id="tk_back" style="margin-top:10px;text-align:center">&larr; back</div>`;
 }
 
@@ -518,6 +599,7 @@ function doneHtml() {
     <div style="text-align:center;padding:16px 0 4px">
       <div class="hero" style="font-size:48px" data-tty>Launched.</div>
       <div class="big" style="margin-top:12px">$${esc(st.symbol)} · ${esc(st.name)}</div>
+      <div style="margin-top:8px;font:400 16px 'Jersey 15',monospace;color:var(--ink2)">Live on ${ch().venue} as $${esc(st.symbol)} / ${picked() ? `<span class="t-${esc(picked().symbol)}" style="color:var(--tc,#ffb347)">${esc(picked().symbol)}</span> · with ${esc(picked().issuer)}` : `<span style="color:var(--ink)">${ch().base}</span>`}</div>
       <div class="sm" style="margin-top:8px">mint: ${esc(r.mint)}<br>a kind=token row was inscribed, so it shows in Markets and on the iqlabs.dev board</div>
     </div>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px" class="sm">
@@ -559,9 +641,32 @@ function wireModalEvents(root, modal) {
   const go = modal.querySelector("#tk_go");
   if (go) go.onclick = () => (walletAddr() ? startInscribe(root) : st.connectWallet().catch((e) => alert(e.message)));
   const launch = modal.querySelector("#tk_launch");
-  if (launch) launch.onclick = () => { if (readForm(root, modal)) startLaunch(root); };
+  if (launch) launch.onclick = () => { readForm(modal); if (!st.name || !st.symbol) { st.error = "name and symbol are required"; return paintModal(root); } startLaunch(root); };
   const back = modal.querySelector("#tk_back");
-  if (back) back.onclick = () => { readForm(root, modal); st.phase = "menu"; st.error = null; paintModal(root); };
+  if (back) back.onclick = () => { readForm(modal); st.phase = "menu"; paintModal(root); };
+  // The symbol and the opening buy show up in the pair line, the fee table and
+  // the button as they are typed; a new pair redraws the form.
+  for (const id of ["#tk_sym", "#tk_buy"]) {
+    const input = modal.querySelector(id);
+    if (input) input.oninput = () => {
+      readForm(modal);
+      modal.querySelector("#tk_pairbase").textContent = "$" + (st.symbol || "TOKEN");
+      modal.querySelector("#tk_pairnote").innerHTML = pairNote();
+      modal.querySelector("#tk_fees").innerHTML = feesHtml();
+      if (launch) launch.textContent = launchLabel();
+    };
+  }
+  const setPair = (mint) => {
+    readForm(modal);
+    st.pair = mint; st.buy = ""; st.short = null;
+    if (mint && !st.usd[mint]) usdPrice(mint).then((p) => { if (p) { st.usd[mint] = p; if (st.pair === mint && st.phase === "form") paintModal(root); } });
+    paintModal(root);
+  };
+  const prov = modal.querySelector("#tk_prov");
+  if (prov) prov.onchange = () => setPair(prov.value ? st.pairs[0].mint : "");
+  const pair = modal.querySelector("#tk_pair");
+  if (pair) pair.onchange = () => setPair(pair.value);
+  for (const get of modal.querySelectorAll(".tk_get")) get.onclick = () => { readForm(modal); getPairToken(root); };
   if (st.tab === "pick" && walletAddr() && st.phase === "menu") loadMine(root);
 }
 
@@ -574,15 +679,28 @@ function refreshEstimate(modal) {
   if (size) size.textContent = sizeLine();
 }
 
-function readForm(root, modal) {
+// Copy what is typed in the form into the state. Anything that was wrong with
+// the last attempt no longer describes the form once it changes.
+function readForm(modal) {
   st.name = ((modal.querySelector("#tk_name") || {}).value || st.name).trim();
-  st.symbol = ((modal.querySelector("#tk_sym") || {}).value || st.symbol).toUpperCase().trim();
+  st.symbol = ((modal.querySelector("#tk_sym") || {}).value || "").toUpperCase().trim();
   const d = modal.querySelector("#tk_desc"); if (d) st.desc = d.value;
-  st.devBuy = parseFloat((modal.querySelector("#tk_buy") || {}).value) || 0;
+  st.buy = ((modal.querySelector("#tk_buy") || {}).value || "").trim();
   st.xlink = ((modal.querySelector("#tk_x") || {}).value || "").trim();
-  if (!st.name || !st.symbol) { st.error = "name and symbol are required"; paintModal(root); return false; }
-  st.error = null;
-  return true;
+  st.error = null; st.wouldFail = null;
+}
+
+// "Get <token> with SOL": the same swap window the NFT pages use, filled in
+// with what the opening buy still lacks.
+async function getPairToken(root) {
+  const u = picked();
+  const { openSwap } = await import("../nft/swap.js");
+  session.wallet = st.sol.wallet;
+  const lacking = st.short ? st.short.need - st.short.have : Number(st.buy) || 0;
+  openSwap({
+    host: root.querySelector("#tk_swap"), cur: u, want: Math.ceil(lacking * 10 ** u.decimals), purpose: "launch",
+    onClose: (got) => { if (got) st.short = null; if (st.open && st.phase === "form") paintModal(root); },
+  });
 }
 
 const hasContent = () =>
@@ -708,6 +826,7 @@ async function ensureSolBurner() {
 }
 
 async function startLaunch(root) {
+  if (st.chain === "solana" && !(await checkLaunch(root))) return;
   st.phase = "launching"; st.progress = 5; st.stepLabel = "preparing"; st.error = null;
   paintModal(root);
   try {
@@ -720,6 +839,34 @@ async function startLaunch(root) {
     st.error = String((e && e.message) || e);
   }
   paintModal(root);
+}
+
+// Before anything is signed or paid: does the wallet hold the opening buy, and
+// would the launch itself go through? The launch is simulated with a stand-in
+// metadata address of the real one's length. Returns whether to go on.
+async function checkLaunch(root) {
+  const u = picked(), need = Number(st.buy) || 0;
+  st.checking = true; st.short = null;
+  paintModal(root);
+  try {
+    const connection = rpcConnect();
+    if (u && need) {
+      const { tokenBalance } = await import("../../chain/token.js");
+      const { PublicKey } = await import("@solana/web3.js");
+      const have = (await tokenBalance(connection, st.sol.wallet.publicKey, new PublicKey(u.mint))) / 10 ** u.decimals;
+      if (have < need) { st.short = { need, have }; getPairToken(root); return false; }
+    }
+    const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
+    await launchOnPump({ connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol, uri: metaUrl("1".repeat(88)), pair: st.pair, buy: st.buy || "0", checkOnly: true });
+    return true;
+  } catch (e) {
+    if (e && e.wouldFail) st.wouldFail = e.wouldFail;
+    else st.error = String((e && e.message) || e);
+    return false;
+  } finally {
+    st.checking = false;
+    if (st.phase === "form") paintModal(root);
+  }
 }
 
 async function launchSolana(root) {
@@ -736,6 +883,7 @@ async function launchSolana(root) {
       { trait_type: "inscription tx", value: st.srcSig },
       { trait_type: "inscription kind", value: st.srcKind },
       { trait_type: "rewards", value: "token holders" },
+      ...(picked() ? [{ trait_type: "trading pair", value: picked().symbol }, { trait_type: "pair mint", value: st.pair }] : []),
       { trait_type: "storage", value: "fully on-chain (solana code-in)" },
       { trait_type: "feed", value: "iq6900-codein-feed-v1 / global-feed" },
     ],
@@ -755,14 +903,14 @@ async function launchSolana(root) {
   const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
   st.result = await launchOnPump({
     connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol,
-    uri: metaUrl(metaSig), buy: (Number(st.devBuy) || 0).toFixed(9),
+    uri: metaUrl(metaSig), pair: st.pair, buy: st.buy || "0",
     onStep: (label) => liveProgress(root, Math.min(90, st.progress + 18), label),
   });
 
   liveProgress(root, 95, "recording the launch on the feed");
   // The coin exists either way; a registry miss is reported, not fatal.
   try {
-    const body = JSON.stringify({ mint: st.result.mint, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig });
+    const body = JSON.stringify({ mint: st.result.mint, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, ...(st.pair ? { pair: st.pair } : {}) });
     const { sig } = await inscribeRow({ connection, wallet: st.sol.wallet, burner, kind: "token", body, speed: "light" });
     notify(sig, { kind: "token", body, who });
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }

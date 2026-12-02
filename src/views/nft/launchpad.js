@@ -8,6 +8,7 @@
 //   ?view=nft&asset=<a>  -> asset viewer
 //   ?view=nft&single=<C> -> single 1/1 mint
 import { nav } from "../../ui/nav.js";
+import { tickerChip } from "../../ui/cur.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { typeLabels } from "../../ui/tty.js";
 import { esc, fmtSol, fmtUsd, fmtWhen, shortAddr } from "../../ui/fmt.js";
@@ -89,7 +90,7 @@ export function fillUsd(el) {
 // colour, issuer on hover); nothing for SOL. `side` flips the hover label.
 export const curChip = (c, side = "dn") => {
   const u = nft.curOf(c);
-  return u ? `<span class="cur ${side} t-${esc(u.symbol)}">${esc(u.symbol)}${u.issuer ? `<i>${esc(u.issuer)}</i>` : ""}</span>` : "";
+  return u ? tickerChip(u, side) : "";
 };
 // The small tag on an item or collection: its token when it is priced in one
 // (in the ticker colour), otherwise its chain.

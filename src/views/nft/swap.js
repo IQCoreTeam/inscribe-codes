@@ -8,18 +8,24 @@
 // so here the SOL paid is exact and the amount received is a floor.
 import { esc, fmtUsd } from "../../ui/fmt.js";
 import { typeLabels } from "../../ui/tty.js";
+import { tickerChip } from "../../ui/cur.js";
 import { usdPrice } from "../../services/markets.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { session, addr, connectWallet } from "./session.js";
 
-const MINT_SOL = 13_500_000; // what a mint still needs in SOL after the swap
+// What the action still needs in SOL once the swap is done, and how to say so.
+const NEEDS = {
+  mint: [13_500_000, "Minting also needs about 0.0135 SOL. This swap would leave less than that."],
+  launch: [80_000_000, "The launch also needs the 0.069 SOL launch fee. This swap would leave less than that."],
+};
 const units = (raw, decimals) => String(+(raw / 10 ** decimals).toFixed(6));
 
 // cur: the collection's currency { mint, symbol, decimals }. want: raw units to
-// prefill. purpose: "mint" | "buy" (the copy and the SOL the action still
-// needs). onClose(got) runs when the window closes, got = a swap completed.
-export function openSwap({ cur, want, purpose, onClose }) {
-  const modal = document.querySelector("#nf_modal");
+// prefill. purpose: "mint" | "buy" | "launch" (the copy and the SOL the action
+// still needs). host: the element the window is drawn in. onClose(got) runs
+// when the window closes, got = a swap completed.
+export function openSwap({ cur, want, purpose, onClose, host = document.querySelector("#nf_modal") }) {
+  const modal = host, [needSol, needNote] = NEEDS[purpose] || [0, ""];
   const st = { amt: units(want, cur.decimals), quote: null, sol: null, phase: "idle", error: null, got: null, seq: 0 };
   const close = () => { modal.innerHTML = ""; document.removeEventListener("keydown", onEsc); onClose(st.got != null); };
   const onEsc = (e) => { if (e.key === "Escape") close(); };
@@ -30,23 +36,23 @@ export function openSwap({ cur, want, purpose, onClose }) {
 
   function paint() {
     const q = st.quote, pay = q && Number(q.inAmount), left = q && st.sol != null ? st.sol - pay : null;
-    const over = left != null && left < 0, warn = purpose === "mint" && left != null && left >= 0 && left < MINT_SOL;
+    const over = left != null && left < 0, warn = needSol && left != null && left >= 0 && left < needSol;
     const focus = document.activeElement && document.activeElement.id === "sw_amt";
     modal.innerHTML = `<div class="nf-overlay" id="sw_ov"><div class="win mk-pop sw-pop">
       <div class="wh"><span data-tty>Get</span><span class="t-${esc(cur.symbol)} sw-sym">${esc(cur.symbol)}</span><span class="wh-right wh-x" id="sw_x">x</span></div>
       <div class="sw-body">
         <div>
           <div class="lab" style="letter-spacing:.1em;margin-bottom:4px">You get at least</div>
-          <div class="sw-amt"><input class="inp" id="sw_amt" inputmode="decimal" value="${esc(st.amt)}" ${st.phase === "idle" && st.got == null ? "" : "disabled"}><span class="t-${esc(cur.symbol)}">${esc(cur.symbol)}</span><span class="approx" id="sw_usd"></span></div>
+          <div class="sw-amt"><input class="inp" id="sw_amt" inputmode="decimal" value="${esc(st.amt)}" ${st.phase === "idle" && st.got == null ? "" : "disabled"}>${tickerChip(cur, "")}<span class="approx" id="sw_usd"></span></div>
           <div class="cm mk-fine" style="margin-top:6px">Filled in with what this ${purpose} needs. Change it if you want more.</div>
         </div>
         <div class="mk-cost">
           ${kv("you pay", q ? `<span style="color:var(--ink)">${sol(pay)}</span>` : raw() ? '<span class="ttyspin"></span>' : "-")}
           ${kv("rate", q ? `1 ${esc(cur.symbol)} ≈ ${(pay / 1e9 / (Number(q.outAmount) / 10 ** cur.decimals)).toFixed(3)} SOL` : "-")}
           ${kv("expected (0.5% slippage allowed)", q ? units(Number(q.outAmount), cur.decimals) + " " + esc(cur.symbol) : "-")}
-          ${kv("SOL left in wallet", left != null ? `<span style="${left < MINT_SOL ? "color:var(--cta)" : ""}">${(Math.max(left, 0) / 1e9).toFixed(3)} SOL</span>` : st.sol != null ? (st.sol / 1e9).toFixed(3) + " SOL" : "-", "mk-total")}
+          ${kv("SOL left in wallet", left != null ? `<span style="${left < needSol ? "color:var(--cta)" : ""}">${(Math.max(left, 0) / 1e9).toFixed(3)} SOL</span>` : st.sol != null ? (st.sol / 1e9).toFixed(3) + " SOL" : "-", "mk-total")}
         </div>
-        ${warn ? '<div class="cm mk-fine" style="color:var(--cta)">Minting also needs about 0.0135 SOL. This swap would leave less than that.</div>' : ""}
+        ${warn ? `<div class="cm mk-fine" style="color:var(--cta)">${needNote}</div>` : ""}
         ${over ? '<div class="cm mk-fine" style="color:var(--cta)">Not enough SOL in your wallet for this amount.</div>' : ""}
         ${st.error ? `<div class="cm mk-fine" style="color:var(--bad)">${esc(st.error)}</div>` : ""}
         ${st.got != null ? `<div class="mk-done">Got ${esc(units(st.got, cur.decimals))} ${esc(cur.symbol)} ✓</div><div class="btn mk-wide" id="sw_back">Back to ${purpose} →</div>`

@@ -30,7 +30,9 @@ export const pumpQuoteMints = async (connection) =>
   new Set((await new OnlinePumpSdk(connection).fetchSupportedQuoteMints()).map((q) => q.mint.toBase58()));
 
 // buy: the opening buy as a decimal string in the pair's own units ("0.5").
-export async function launchOnPump({ connection, wallet, name, symbol, uri, pair = "", buy = "0", onStep = () => {} }) {
+// checkOnly: build and simulate the launch, then stop before the wallet (the
+// form's check). A launch that would fail throws with `wouldFail` = the reason.
+export async function launchOnPump({ connection, wallet, name, symbol, uri, pair = "", buy = "0", checkOnly = false, onStep = () => {} }) {
   if (!wallet || !wallet.publicKey) throw new Error("connect your Solana wallet before launching the token");
   const user = wallet.publicKey;
   const online = new OnlinePumpSdk(connection);
@@ -87,9 +89,11 @@ export async function launchOnPump({ connection, wallet, name, symbol, uri, pair
   onStep("checking the launch before your wallet opens");
   const { value } = await connection.simulateTransaction(tx);
   if (value.err) {
-    const why = (value.logs || []).filter((l) => /Error Message|insufficient/i.test(l)).pop();
-    throw new Error("this launch would fail, so nothing was sent: " + (why ? why.replace(/^.*Error Message: /, "") : JSON.stringify(value.err)));
+    const log = (value.logs || []).filter((l) => /Error Message|insufficient/i.test(l)).pop();
+    const wouldFail = log ? log.replace(/^.*Error Message: |^Program log: (Error: )?/, "") : JSON.stringify(value.err);
+    throw Object.assign(new Error("this launch would fail, so nothing was sent: " + wouldFail), { wouldFail });
   }
+  if (checkOnly) return null;
 
   onStep("approve the transaction in your wallet");
   const sent = await wallet.signAndSendTransaction(tx);
