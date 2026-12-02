@@ -17,7 +17,13 @@ const FEE_WALLET = new PublicKey("5eCDJGbuS1k5ELso8h6fnMVEJpjmrCHoX1sS92Txa9Rh")
 export const FEE_SOL = 0.069;
 const WSOL = new PublicKey("So11111111111111111111111111111111111111112");
 const PACKET_BYTES = 1232; // the most one Solana transaction may weigh
-const LOOKUP_TABLE = new PublicKey("6rZuW7Kh9C5dGENPChACcyDd6vJ1KdT5XeFVEPvYb2uW");
+const WALLET_ROOM = 150; // wallets append their own instructions when they sign
+// Our own table of the addresses every pump launch names: pump's settings
+// accounts and fee recipients (read from its SDK and on-chain state) and our fee
+// wallet. Frozen at creation, so its entries can never change. Pump's event
+// authority is left out on purpose: a wallet cannot preview a launch that reads
+// it from a table.
+const LOOKUP_TABLE = new PublicKey("AtRe4mry44Hv6dLcaboy5jTB651XjAiSe2db5nBbhdWP");
 
 // The mints pump accepts as a coin's quote right now, read from its program.
 export const pumpQuoteMints = async (connection) =>
@@ -66,17 +72,16 @@ export async function launchOnPump({ connection, wallet, name, symbol, uri, pair
   const block = await connection.getLatestBlockhash();
   const message = new TransactionMessage({ payerKey: user, recentBlockhash: block.blockhash, instructions });
   const build = (tables) => { const t = new VersionedTransaction(message.compileToV0Message(tables)); t.sign([mint]); return t; };
-  const fits = (t) => { try { return t.serialize().length <= PACKET_BYTES; } catch (e) { return false; } };
+  const fits = (t, room) => { try { return t.serialize().length <= PACKET_BYTES - room; } catch (e) { return false; } };
   let tx = build([]);
-  if (!fits(tx)) {
-    // An opening buy in a token names more accounts than one transaction can
-    // list in full. The shared table shortens the ones pump always uses; it is
-    // only trusted while frozen (no authority, so its entries can never change),
-    // and it cannot add or alter an instruction, only abbreviate addresses.
+  if (!fits(tx, WALLET_ROOM)) {
+    // A launch with an opening buy names more accounts than one transaction can
+    // list in full. The table abbreviates the ones every launch shares; it
+    // cannot add or alter an instruction.
     const table = (await connection.getAddressLookupTable(LOOKUP_TABLE)).value;
     if (table && table.isActive() && !table.state.authority) tx = build([table]);
   }
-  if (!fits(tx)) throw new Error("this launch does not fit in one transaction; nothing was sent");
+  if (!fits(tx, 0)) throw new Error("this launch does not fit in one transaction; nothing was sent");
 
   // A launch that would fail says so here, before the wallet is asked.
   onStep("checking the launch before your wallet opens");

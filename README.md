@@ -48,7 +48,7 @@ flowchart TB
     CHAIN --> ESDK["ethereum-sdk (importmap)<br/>writer.codeIn / writeRowWithInventory, reader.*"]
     SVC --> NFTBE["nft.iqlabs.dev backend<br/>reserve / mint / creator stage+deploy"]
     SVC --> GW["gateway.iqlabs.dev<br/>img, token-meta, table rows, user assets"]
-    CHAIN --> PP["PumpPortal -> pump.fun"]
+    CHAIN --> PP["pump SDK -> pump.fun"]
     CHAIN --> PONS["Pons factory (Robinhood)"]
     SSDK --> SOL[(Solana)]
     ESDK --> RH[(Robinhood chain)]
@@ -73,7 +73,7 @@ src/
     wallets.js      Wallet Standard discovery + adapter
     burner.js       derivation (message string identical to iqlabs.dev), fund, sweep
     rpc.js          endpoints per chain, setRpcUrl pool wiring
-    launch/         pumpfun.js, pons.js (external launch services)
+    launch/         pumpfun.js, pons.js (launch venues)
   services/         plain HTTP clients, no chain code
     nft-backend.js  nft.iqlabs.dev (same-origin /__nft proxy when served from localhost)
     gateway.js      gateway.iqlabs.dev
