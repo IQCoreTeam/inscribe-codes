@@ -35,7 +35,17 @@
     "@iqlabs-official/ethereum-sdk": "https://cdn.jsdelivr.net/npm/@iqlabs-official/ethereum-sdk@0.4.3/+esm",
     "ethers": "https://cdn.jsdelivr.net/npm/ethers@6.17.0/+esm",
     "@jsquash/webp": "https://cdn.jsdelivr.net/npm/@jsquash/webp@1.5.0/+esm",
-    "@jsquash/resize": "https://cdn.jsdelivr.net/npm/@jsquash/resize@2.1.1/+esm"
+    "@jsquash/resize": "https://cdn.jsdelivr.net/npm/@jsquash/resize@2.1.1/+esm",
+    "@irys/web-upload": "https://esm.sh/@irys/web-upload@0.0.15?bundle&target=es2022&conditions=browser&external=node:crypto,crypto",
+    "@irys/web-upload-solana": "https://esm.sh/@irys/web-upload-solana@0.1.8?bundle&target=es2022&conditions=browser&external=node:crypto,crypto",
+    "bs58": "https://cdn.jsdelivr.net/npm/bs58@6.0.0/+esm",
+    "tweetnacl": "https://cdn.jsdelivr.net/npm/tweetnacl@1.0.3/+esm"
+  },
+  "scopes": {
+    "https://esm.sh/": {
+      "node:crypto": "./src/chain/irys-browser-crypto.js",
+      "crypto": "./src/chain/irys-browser-crypto.js"
+    }
   }
 }
 </script>
