@@ -18,7 +18,13 @@ const NEEDS = {
   mint: [13_500_000, "Minting also needs about 0.0135 SOL. This swap would leave less than that."],
   launch: [80_000_000, "The launch also needs the 0.069 SOL launch fee. This swap would leave less than that."],
 };
-const units = (raw, decimals) => String(+(raw / 10 ** decimals).toFixed(6));
+export function units(raw, decimals) {
+  const n = typeof raw === "bigint" ? (raw > 0n ? raw : 0n) : BigInt(Math.max(0, Math.round(Number(raw) || 0)));
+  if (!decimals) return n.toString();
+  const base = 10n ** BigInt(decimals);
+  const frac = (n % base).toString().padStart(decimals, "0").replace(/0+$/, "");
+  return frac ? (n / base).toString() + "." + frac : (n / base).toString();
+}
 
 // cur: the collection's currency { mint, symbol, decimals }. want: raw units to
 // prefill. purpose: "mint" | "buy" | "launch" (the copy and the SOL the action
@@ -30,7 +36,10 @@ export function openSwap({ cur, want, purpose, onClose, host = document.querySel
   const close = () => { modal.innerHTML = ""; document.removeEventListener("keydown", onEsc); onClose(st.got != null); };
   const onEsc = (e) => { if (e.key === "Escape") close(); };
   document.addEventListener("keydown", onEsc);
-  const raw = () => Math.round(parseFloat(st.amt || "0") * 10 ** cur.decimals) || 0;
+  const raw = () => {
+    const v = Number(st.amt);
+    return Number.isFinite(v) && v > 0 ? Math.round(v * 10 ** cur.decimals) : 0;
+  };
   const sol = (lamports) => (lamports / 1e9).toFixed(4) + " SOL";
   const kv = (k, v, cls = "") => `<div class="kv ${cls}"><span>${k}</span><span>${v}</span></div>`;
 
