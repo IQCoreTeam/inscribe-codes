@@ -714,17 +714,45 @@ const hasContent = () =>
    st.tab === "ascii" ? !!st.ascii.out :
    st.staged && st.staged.tab === st.tab);
 
-function stageFile(root, f) {
-  if (!f) return;
+const dataUrlOf = (blob) => new Promise((resolve, reject) => {
   const reader = new FileReader();
-  reader.onload = () => {
-    const body = reader.result;
-    const kb = new TextEncoder().encode(body).length / 1024;
-    if (kb > CAP_KB) { st.error = f.name + " is " + kb.toFixed(0) + " KB encoded; the browser cap is " + CAP_KB + " KB. Use the SDK for big files."; st.staged = null; }
-    else { st.error = null; st.picked = null; st.staged = { tab: st.tab, kind: st.tab === "image" || f.type.startsWith("image/") ? "image" : "file", body, label: f.name + " · " + kb.toFixed(0) + " KB", bytes: Math.ceil(kb * 1024) }; }
-    paintModal(root);
-  };
-  reader.readAsDataURL(f);
+  reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
+
+// An image picked on the IMAGE tab is turned into WebP here, before its size is
+// judged (the FILE tab keeps a file byte for byte): a photo or a
+// screenshot is far over the cap as it comes and well under it compressed. The
+// longest edge steps down until it fits. The original is kept when it is the
+// smaller of the two (tiny pixel art), and a GIF is only converted when it does
+// not fit as it is, since converting drops its animation.
+async function webpOf(f) {
+  const bitmap = await createImageBitmap(f);
+  const canvas = Object.assign(document.createElement("canvas"), { width: bitmap.width, height: bitmap.height });
+  canvas.getContext("2d").drawImage(bitmap, 0, 0);
+  const pixels = canvas.getContext("2d").getImageData(0, 0, bitmap.width, bitmap.height);
+  const { compressImage } = await import("../../ui/image.js");
+  let out;
+  for (const maxEdge of [1024, 768, 512]) {
+    out = await compressImage(pixels, { maxEdge });
+    if (out.bytes.length * (4 / 3) / 1024 <= CAP_KB) break;
+  }
+  return new Blob([out.bytes], { type: out.mime });
+}
+
+async function stageFile(root, f) {
+  if (!f) return;
+  const fits = (body) => body.length / 1024 <= CAP_KB;
+  let body = await dataUrlOf(f);
+  if (st.tab === "image" && f.type.startsWith("image/") && !(f.type === "image/gif" && fits(body))) {
+    try { const webp = await dataUrlOf(await webpOf(f)); if (webp.length < body.length || !fits(body)) body = webp; }
+    catch (e) { console.warn("[stage] could not convert " + f.name + " to webp, using it as it is:", e.message); }
+  }
+  const kb = body.length / 1024;
+  if (!fits(body)) { st.error = f.name + " is " + kb.toFixed(0) + " KB encoded; the browser cap is " + CAP_KB + " KB. Use the SDK for big files."; st.staged = null; }
+  else { st.error = null; st.picked = null; st.staged = { tab: st.tab, kind: st.tab === "image" || f.type.startsWith("image/") ? "image" : "file", body, label: f.name + " · " + kb.toFixed(0) + " KB", bytes: Math.ceil(kb * 1024) }; }
+  paintModal(root);
 }
 
 function stageAsciiSource(root, f) {
