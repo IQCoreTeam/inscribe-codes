@@ -35,6 +35,7 @@ const st = {
   hood: { address: null, mine: null },
   open: false, tab: "text", phase: "menu",
   text: "", staged: null, picked: null,
+  staging: null, // the file being read and compressed right now: { tab, name }
   ascii: { dataUrl: null, font: 8, spacing: -2, out: "" },
   srcSig: null, srcKind: null,
   name: "", symbol: "", desc: "", buy: "", xlink: "",
@@ -501,10 +502,11 @@ function menuHtml() {
       ${st.ascii.out ? `<pre style="margin:12px 0 0;border:1px solid var(--line);padding:14px;font:400 7px/1.15 monospace;color:var(--acc);background:var(--panel2);max-height:240px;overflow:auto">${esc(st.ascii.out)}</pre>` : ""}`;
   } else if (st.tab === "image" || st.tab === "file") {
     const staged = st.staged && st.staged.tab === st.tab ? st.staged : null;
-    const prompt = staged ? esc(staged.label) : st.tab === "image" ? "Drop an image here" : "Drop any file here";
-    content = `<label style="${dash};padding:26px;font:400 14px/1.9 'Jersey 15',monospace;color:var(--mut)">
-      ${prompt}${st.tab === "image" ? `<br><span class="sm">You see a preview before anything is paid.</span>` : ""}
-      <input id="tk_file" type="file" ${st.tab === "image" ? 'accept="image/*"' : ""} style="display:none">
+    const busy = st.staging && st.staging.tab === st.tab;
+    const prompt = busy ? `<span class="ttyspin" style="color:var(--acc)">Compressing ${esc(st.staging.name)}…</span>` : staged ? esc(staged.label) : st.tab === "image" ? "Drop an image here" : "Drop any file here";
+    content = `<label style="${dash};padding:26px;font:400 14px/1.9 'Jersey 15',monospace;color:var(--mut)${busy ? ";border-color:var(--acc);cursor:progress" : ""}">
+      ${prompt}${busy ? `<br><span class="sm">Making it small enough to live on chain. Nothing is uploaded yet.</span>` : st.tab === "image" ? `<br><span class="sm">You see a preview before anything is paid.</span>` : ""}
+      <input id="tk_file" type="file" ${st.tab === "image" ? 'accept="image/*"' : ""} ${busy ? "disabled" : ""} style="display:none">
     </label>
     ${staged && staged.kind === "image" ? `<img src="${staged.body}" alt="" style="margin-top:10px;max-height:160px;border:1px solid var(--line)">` : ""}
     ${st.tab === "file" ? `<a href="${SDK_DOCS}" target="_blank" rel="noopener" style="margin-top:10px;display:flex;justify-content:space-between;border:1px solid #b07a1a;padding:10px 14px;font:400 11px/1.6 'Silkscreen',monospace;color:var(--mut);text-decoration:none"><span>bigger than ${CAP_KB} KB?</span><span style="color:#b07a1a">upload from the terminal -></span></a>` : ""}`;
@@ -742,16 +744,23 @@ async function webpOf(f) {
 }
 
 async function stageFile(root, f) {
-  if (!f) return;
+  if (!f || st.staging) return;
+  const tab = st.tab;
   const fits = (body) => body.length / 1024 <= CAP_KB;
   let body = await dataUrlOf(f);
-  if (st.tab === "image" && f.type.startsWith("image/") && !(f.type === "image/gif" && fits(body))) {
+  if (tab === "image" && f.type.startsWith("image/") && !(f.type === "image/gif" && fits(body))) {
+    // Compressing a large image takes a few seconds: say so, and let that paint
+    // before the work starts.
+    st.staging = { tab, name: f.name }; st.staged = null; st.error = null;
+    paintModal(root);
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try { const webp = await dataUrlOf(await webpOf(f)); if (webp.length < body.length || !fits(body)) body = webp; }
     catch (e) { console.warn("[stage] could not convert " + f.name + " to webp, using it as it is:", e.message); }
+    st.staging = null;
   }
   const kb = body.length / 1024;
   if (!fits(body)) { st.error = f.name + " is " + kb.toFixed(0) + " KB encoded; the browser cap is " + CAP_KB + " KB. Use the SDK for big files."; st.staged = null; }
-  else { st.error = null; st.picked = null; st.staged = { tab: st.tab, kind: st.tab === "image" || f.type.startsWith("image/") ? "image" : "file", body, label: f.name + " · " + kb.toFixed(0) + " KB", bytes: Math.ceil(kb * 1024) }; }
+  else { st.error = null; st.picked = null; st.staged = { tab, kind: tab === "image" || f.type.startsWith("image/") ? "image" : "file", body, label: f.name + " · " + kb.toFixed(0) + " KB", bytes: Math.ceil(kb * 1024) }; }
   paintModal(root);
 }
 
