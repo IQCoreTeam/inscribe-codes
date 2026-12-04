@@ -50,6 +50,10 @@ const ch = () => CHAINS[st.chain];
 // The stock token a coin trades against, or null for the chain's own currency.
 const pairOf = (c) => (st.chain === "solana" && c.pair && st.offered.find((u) => u.mint === c.pair)) || null;
 const picked = () => pairOf({ pair: st.pair });
+// The coins this visitor sees. A coin paired with a stock token is left out
+// where that token is not offered, the same rule the NFT pages apply to a
+// collection priced in one.
+const listed = () => st.coins.filter((c) => !c.pair || pairOf(c));
 
 export async function mount(root) {
   root.innerHTML = `
@@ -98,7 +102,7 @@ ${nav("token")}
   async function refresh() {
     try {
       await loadCoins(root);
-      if (mint && modal.isConnected && (!want || want === st.chain) && st.coins.some(coin => coin.mint === mint)) {
+      if (mint && modal.isConnected && (!want || want === st.chain) && listed().some(coin => coin.mint === mint)) {
         openChart(root, mint);
       }
       mint = null;
@@ -236,9 +240,10 @@ async function loadCoins(root) {
 function paintCards(root, pricingPending = false) {
   const el = root.querySelector("#tk_cards");
   if (!el || !root.isConnected) return;
-  root.querySelector("#tk_count").textContent = st.coins.length + " LAUNCHED · " + ch().label;
-  if (!st.coins.length) { el.innerHTML = '<span class="sm">no launches yet on ' + ch().label.toLowerCase() + '. be the first.</span>'; return; }
-  const shown = st.filter === "all" ? st.coins : st.coins.filter((c) => { const u = pairOf(c); return st.filter === "stock" ? !!u : st.filter === "base" ? !u : !!u && u.mint === st.filter; });
+  const coins = listed();
+  root.querySelector("#tk_count").textContent = coins.length + " LAUNCHED · " + ch().label;
+  if (!coins.length) { el.innerHTML = '<span class="sm">no launches yet on ' + ch().label.toLowerCase() + '. be the first.</span>'; return; }
+  const shown = st.filter === "all" ? coins : coins.filter((c) => { const u = pairOf(c); return st.filter === "stock" ? !!u : st.filter === "base" ? !u : !!u && u.mint === st.filter; });
   if (!shown.length) { el.innerHTML = '<span class="sm">no launches with this pair yet.</span>'; return; }
   const sorted = shown.slice().sort((a, b) => ((st.priced[b.mint] || {}).mcap || 0) - ((st.priced[a.mint] || {}).mcap || 0));
   el.innerHTML = sorted.map((c) => {
@@ -265,7 +270,7 @@ function paintCards(root, pricingPending = false) {
 }
 
 function openChart(root, mint) {
-  const c = st.coins.find((x) => x.mint === mint) || {};
+  const c = listed().find((x) => x.mint === mint) || {};
   const p = st.priced[mint] || {};
   const chain = ch();
   const modal = root.querySelector("#tk_modal");
