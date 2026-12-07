@@ -1,9 +1,10 @@
 // iq-gateway client (cache layer over the chain; anyone can run one, data
 // survives it). Reads come from here so the site never hammers public RPC.
-import { feedTablePda } from "../chain/feed.js";
+import { feedTablePda, soltubeTablePda } from "../chain/feed.js";
 
 const GATEWAYS = ["https://gateway.iqlabs.dev"];
 const feedTable = feedTablePda.toBase58();
+export const soltubeTable = soltubeTablePda.toBase58();
 
 async function gwFetch(path) {
   let lastErr;
@@ -55,8 +56,9 @@ export async function* readTokenPages(want = 30, maxPages = 8) {
   }
 }
 
-export async function readRow(sig) {
-  const data = await gwFetch("/table/" + feedTable + "/slice?sigs=" + sig);
+// One decoded row by its tx signature: a feed row, or a row of `table`.
+export async function readRow(sig, table = feedTable) {
+  const data = await gwFetch("/table/" + table + "/slice?sigs=" + sig);
   const rows = normalize(data && data.rows);
   return rows[0] || null;
 }

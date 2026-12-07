@@ -8,7 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
-import { readTokenPages, readMine, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
+import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
 import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
 import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
@@ -38,6 +38,9 @@ const st = {
   staging: null, // the file being read and compressed right now: { tab, name }
   ascii: { dataUrl: null, font: 8, spacing: -2, out: "" },
   srcSig: null, srcKind: null,
+  // The SolTube video a ?video= link asked to launch: { sig, who, poster }.
+  // Its poster is staged as the coin's image; see videoSrc().
+  video: null,
   name: "", symbol: "", desc: "", buy: "", xlink: "",
   // pair: the mint the coin trades against ("" = the chain's own currency).
   // offered: the stock tokens this visitor may see (empty where they are not
@@ -48,6 +51,9 @@ const st = {
   coins: [], priced: {}, info: {},
 };
 const ch = () => CHAINS[st.chain];
+// The video this launch is for, only while its poster is still the image being
+// launched: any other image, tab or pick makes it an ordinary launch.
+const videoSrc = () => (st.video && st.tab === "image" && st.staged && st.staged.body === st.video.poster ? st.video : null);
 // The stock token a coin trades against, or null for the chain's own currency.
 const pairOf = (c) => (st.chain === "solana" && c.pair && st.offered.find((u) => u.mint === c.pair)) || null;
 const picked = () => pairOf({ pair: st.pair });
@@ -83,7 +89,9 @@ ${nav("token")}
   // ?chain=hood (or robinhood) opens the Robinhood board directly; the board
   // links on iqlabs.dev use it. Same reset as switchChain, before the first paint.
   const params = new URLSearchParams(location.search);
-  const want = { hood: "hood", robinhood: "hood", solana: "solana" }[params.get("chain")];
+  // ?video=<sig> (MAKE IT A TOKEN on a SolTube video) is a Solana launch.
+  const video = params.get("video");
+  const want = video ? "solana" : { hood: "hood", robinhood: "hood", solana: "solana" }[params.get("chain")];
   if (want && want !== st.chain) {
     st.chain = want;
     st.open = false; st.picked = null; st.staged = null;
@@ -94,6 +102,7 @@ ${nav("token")}
   loadPairs(root);
   root.querySelector("#tk_filter").onchange = (e) => { st.filter = e.target.value; paintCards(root); };
   root.querySelector("#tk_open").onclick = () => { st.open = true; st.phase = "menu"; st.error = null; paintModal(root); };
+  if (video) void stageVideo(root, video);
   const tipx = root.querySelector("#tk_tipx");
   if (tipx) tipx.onclick = () => { const t = root.querySelector("#tk_tip"); if (t) t.remove(); };
 
@@ -114,6 +123,23 @@ ${nav("token")}
   void refresh().catch(() => {});
   return () => { clearTimeout(timer); document.body.removeAttribute("data-net"); };
 
+}
+
+// Open the launcher on a SolTube video: its poster frame becomes the staged
+// image and its title the coin name. The poster comes from a row anyone can
+// write and is placed in markup, so only a plain base64 image is accepted.
+async function stageVideo(root, sig) {
+  const row = await readRow(sig, soltubeTable).catch(() => null);
+  if (!root.isConnected) return;
+  const poster = row && /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(String(row.poster)) ? row.poster : null;
+  st.open = true; st.phase = "menu"; st.tab = "image"; st.picked = null;
+  if (!poster) { st.error = "That SolTube video could not be loaded. Pick an image to launch instead."; return paintModal(root); }
+  const title = String(row.title || "").trim();
+  st.error = null;
+  st.video = { sig, who: String(row.who || ""), poster };
+  st.staged = { tab: "image", kind: "image", body: poster, label: (title || "SolTube video") + " · video poster", bytes: poster.length };
+  st.name = title.slice(0, 32);
+  paintModal(root);
 }
 
 // Stock pairs: what the backend offers this visitor, narrowed to what pump
@@ -816,6 +842,10 @@ function liveProgress(root, pct, label) {
 
 async function startInscribe(root) {
   if (!hasContent()) return;
+  if (videoSrc() && videoSrc().who !== walletAddr()) {
+    st.error = "This video was uploaded by another wallet. Connect the wallet that uploaded it, or pick your own image.";
+    return paintModal(root);
+  }
   if (st.picked) {
     st.srcSig = st.picked.__txSignature;
     st.srcKind = st.picked.kind;
@@ -916,7 +946,9 @@ async function launchSolana(root) {
   const burner = await ensureSolBurner();
   const who = walletAddr();
   const image = st.srcKind === "image" ? imgUrl(st.srcSig) : renderUrl(st.srcSig);
-  const viewLink = "https://iqlabs.dev/?menu=codein&post=" + st.srcSig;
+  // A coin made from a SolTube video links back to the video, not to the
+  // poster inscription its image comes from.
+  const viewLink = videoSrc() ? "https://iqlabs.dev/?menu=soltube&v=" + videoSrc().sig : "https://iqlabs.dev/?menu=codein&post=" + st.srcSig;
   const meta = {
     name: st.name, symbol: st.symbol,
     description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + "fully on-chain: this coin's artwork and metadata are Solana inscriptions. recover them with the IQ SDK from the chain alone. original: " + viewLink,
@@ -924,6 +956,7 @@ async function launchSolana(root) {
     attributes: [
       { trait_type: "inscription tx", value: st.srcSig },
       { trait_type: "inscription kind", value: st.srcKind },
+      ...(videoSrc() ? [{ trait_type: "soltube video", value: videoSrc().sig }] : []),
       { trait_type: "rewards", value: "token holders" },
       ...(picked() ? [{ trait_type: "trading pair", value: picked().symbol }, { trait_type: "pair mint", value: st.pair }] : []),
       { trait_type: "storage", value: "fully on-chain (solana code-in)" },

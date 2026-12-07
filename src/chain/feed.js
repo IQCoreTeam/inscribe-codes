@@ -11,6 +11,9 @@ const programId = contract.createInstructionBuilder().programId;
 const dbRootSeed = utils.toSeedBytes(DB_ROOT_LABEL);
 const feedSeed = utils.toSeedBytes(FEED_LABEL);
 export const feedTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), feedSeed, programId);
+// SolTube's video list on iqlabs.dev, a sibling table under the same db_root.
+// Rows: { src, title, poster, dur, res, size, who }. Read only from here.
+export const soltubeTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), utils.toSeedBytes("soltube"), programId);
 
 // Write one feed row, funding-free: the burner must already hold enough.
 // Referencing the owner's inventory PDA makes the same tx index under both the
