@@ -15,7 +15,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { paintTab, paintActivity, curMatch, chainMatch, chainOf, statusOf, coverOf, amountOf, tcls, curChip, unitChip, usdSlot, fillUsd } from "./launchpad.js";
 import { mountMintPanel } from "./mintpanel.js";
-import { session, addr, connectWallet, paintWalletPill } from "./session.js";
+import { wallet, addr, connectWallet, paintWalletPill } from "./session.js";
 
 // rows: the collection list. sel: the open collection's slug, which is the
 // URL's ?market= (so Back and a shared link agree with it). listings: active
@@ -129,11 +129,13 @@ async function paintCollection(root, el, col) {
 
   // Its mint panel takes the side window while it can still be minted.
   const side = root.querySelector("#nf_side");
-  if (statusOf(col) === "Sold out") paintActivityOnce(root);
+  if (statusOf(col) === "Sold out") { side._panel = null; paintActivityOnce(root); }
   else if (side.dataset.mint !== col.slug) {
     side.innerHTML = `<div class="wh"><span data-tty>Mint</span><a class="wh-right" href="?view=nft&c=${esc(col.slug)}">All items →</a></div><div class="nf-colright" id="mk_mint"></div>`;
     typeLabels(side);
-    mountMintPanel(side.querySelector("#mk_mint"), col);
+    side._panel = mountMintPanel(side.querySelector("#mk_mint"), col);
+  } else {
+    side._panel?.repaint();
   }
   side.dataset.mint = statusOf(col) === "Sold out" ? "" : col.slug;
 
@@ -186,8 +188,9 @@ function openOverlay(html) {
   return ov;
 }
 // Connect from inside a popup, then reopen it for the connected wallet.
-const connectThen = (root, reopen) => connectWallet().then(() => {
-  paintWalletPill(root.querySelector("#nav_wallet"), () => paintTab(root));
+const connectThen = (root, reopen) => connectWallet().then((connected) => {
+  if (!connected) return;
+  paintWalletPill(root.querySelector("#nav_wallet"), () => paintTab(root), () => root.querySelector("#nf_side")?._panel?.busy?.());
   paintTab(root);
   reopen();
 }).catch((e) => alert(e.message));
@@ -196,14 +199,15 @@ const connectThen = (root, reopen) => connectWallet().then(() => {
 export async function openPicker(root) {
   const ov = openOverlay(overlay("mk_pick", `<div class="win mk-pop mk-pick"><div class="wh"><span data-tty>List</span><span class="mk-hl">pick one of yours</span><span class="wh-right wh-x mk-x">x</span></div><div class="mk-pickbody" id="mk_pickbody"></div></div>`));
   const body = ov.querySelector("#mk_pickbody");
-  if (!addr()) {
+  const address = addr();
+  if (!address) {
     body.innerHTML = '<div class="nf-empty"><div class="t">Connect to see yours.</div><button class="btn" id="mk_pickconn">Connect wallet</button></div>';
     body.querySelector("#mk_pickconn").onclick = () => connectThen(root, () => openPicker(root));
     return;
   }
   body.innerHTML = `<div class="mk-grid">${skeleton(3, "nftitem")}</div>`;
-  const mine = (await owned(addr())).filter((it) => !it.listing);
-  if (!body.isConnected) return;
+  const mine = (await owned(address)).filter((it) => !it.listing);
+  if (!body.isConnected || addr() !== address) return;
   if (!mine.length) { body.innerHTML = '<div class="nf-empty"><div class="t">Nothing left to list.</div><div class="cm">Everything you own is already for sale.</div></div>'; return; }
   body.innerHTML = `<div class="mk-grid">${mine.map((it, i) => `<div class="mkcard flick" data-i="${i}">
     <div class="mk-img">${it.inscriptionSig ? `<img src="${esc(imgUrl(it.inscriptionSig))}" alt="">` : ""}${unitChip(mk.rows.find((r) => r.slug === it.slug) || it)}</div>
@@ -311,7 +315,7 @@ export async function openItem(root, it) {
     try {
       const { buildTrade, sendTrade } = await import("../../chain/trade.js");
       const built = await buildTrade(path, body);
-      await sendTrade(rpcConnect(), session.wallet, built, () => { st.phase = "confirming"; paint(); });
+      await sendTrade(rpcConnect(), wallet(), built, () => { st.phase = "confirming"; paint(); });
       const kept = mk.listings.get(it.slug).filter((l) => l.asset !== it.asset);
       mk.listings.set(it.slug, after.listing ? [...kept, after.listing] : kept);
       st.listing = null; st.done = after.done;
@@ -333,7 +337,7 @@ export async function openItem(root, it) {
   if (l && addr() && l.seller !== addr()) {
     try {
       const { buildTrade, buyerBalance, simulatedCost } = await import("../../chain/trade.js");
-      const connection = rpcConnect(), buyer = session.wallet.publicKey;
+      const connection = rpcConnect(), buyer = wallet().publicKey;
       // maxPrice is the ceiling on everything the buyer pays, royalty and
       // marketplace fee included (a ceiling at the bare price is refused on
       // chain). The first build tells us the royalty; the ceiling then leaves

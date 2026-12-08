@@ -71,7 +71,7 @@ export async function render(root, slug) {
   };
   // The grid cell lights up and the counts move once a mint lands.
   const panel = mountMintPanel(body.querySelector("#nc_panel"), col, { onMinted: (c) => { st.col = c; st.items = []; loadItems(root); } });
-  paintWalletPill(root.querySelector("#nav_wallet"), panel.repaint);
+  paintWalletPill(root.querySelector("#nav_wallet"), panel.repaint, panel.busy);
   loadItems(root);
 }
 

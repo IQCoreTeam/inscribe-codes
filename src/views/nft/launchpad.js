@@ -145,7 +145,7 @@ async function desk(root) {
 </div>
 <div class="win nf-win nf-act" id="nf_side"></div>`);
 
-  paintWalletPill(root.querySelector("#nav_wallet"), () => { if (st.tab !== "cols") paintTab(root); });
+  paintWalletPill(root.querySelector("#nav_wallet"), () => { if (st.tab !== "cols") paintTab(root); }, () => root.querySelector("#nf_side")?._panel?.busy?.());
   const again = () => { st.page = 1; paintTab(root); };
   const chain = root.querySelector("#nf_chain"), cur = root.querySelector("#nf_cur");
   chain.value = st.chain;
@@ -246,7 +246,8 @@ const TIER = { legendary: "Legendary", epic: "EPIC", rare: "RARE" };
 // marketplace's escrow, so it is merged in by asset). A card opens the item's
 // market popup: the list form, or the listing if it is already for sale.
 async function paintMine(root, el) {
-  if (!addr()) {
+  const address = addr();
+  if (!address) {
     el.innerHTML = `<div class="nf-empty">
       <div class="t">Connect to see yours.</div>
       <div class="cm">Your NFTs appear here once your wallet is connected. Minted or bought here, they all show up.</div>
@@ -257,12 +258,12 @@ async function paintMine(root, el) {
   }
   el.innerHTML = `<div class="nf-scroll"><div class="nf-minegrid">${skeleton(6, "nftitem")}</div></div>`;
   const market = await import("./market.js");
-  const items = await market.owned(addr());
-  if (!el.isConnected || st.tab !== "mine") return;
+  const items = await market.owned(address);
+  if (!el.isConnected || st.tab !== "mine" || addr() !== address) return;
   const count = (tier) => items.filter((it) => ((it.rarity && it.rarity.tier) || "common") === tier).length;
   const tiers = ["legendary", "epic", "rare", "common"].filter(count).map((t) => count(t) + " " + (TIER[t] || "Common")).join(" · ");
   el.innerHTML = `
-  <div class="nf-minehead"><span><b>${items.length} NFTS</b>held by ${esc(shortAddr(addr()))}</span><span>${tiers}</span></div>
+  <div class="nf-minehead"><span><b>${items.length} NFTS</b>held by ${esc(shortAddr(address))}</span><span>${tiers}</span></div>
   <div class="nf-scroll"><div class="nf-minegrid ttyrows">${items.map(mineCardHtml).join("")}</div>
   ${items.length ? "" : '<div class="nf-empty"><div class="t">Nothing here yet.</div><div class="cm">Mint from a collection and it lands here.</div></div>'}</div>`;
   el.querySelectorAll(".rc").forEach((card, i) => { card.onclick = (e) => { if (!e.target.closest("a")) market.openItem(root, items[i]); }; });
