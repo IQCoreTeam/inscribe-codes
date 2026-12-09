@@ -12,8 +12,10 @@ const dbRootSeed = utils.toSeedBytes(DB_ROOT_LABEL);
 const feedSeed = utils.toSeedBytes(FEED_LABEL);
 export const feedTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), feedSeed, programId);
 // SolTube's video list on iqlabs.dev, a sibling table under the same db_root.
-// Rows: { src, title, poster, dur, res, size, who }. Read only from here.
-export const soltubeTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), utils.toSeedBytes("soltube"), programId);
+// Rows: { src, title, poster, dur, res, size, who }; src is the signature of
+// the inscription that holds the mp4, so a list read never carries a video.
+const soltubeSeed = utils.toSeedBytes("soltube");
+export const soltubeTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), soltubeSeed, programId);
 
 // Write one feed row, funding-free: the burner must already hold enough.
 // Referencing the owner's inventory PDA makes the same tx index under both the
@@ -61,4 +63,36 @@ export async function inscribeMeta({ connection, wallet, burner, json }) {
   const sig = await writer.codeIn({ connection, signer: burner }, json, "metadata.json", 0, "json");
   await sweep(connection, burner, wallet.publicKey).catch((e) => console.warn("[feed] meta sweep skipped:", e && e.message));
   return { sig };
+}
+
+const bytesOf = (text) => new TextEncoder().encode(text).length;
+const videoRow = (src, card, owner) => JSON.stringify({ src, ...card, who: owner.toBase58() });
+
+// What a video upload asks the wallet for, in estimateCost's shape: the mp4,
+// its SolTube row, and the poster written to the feed as the image of the coin
+// launched from it. The one-time account rent and the margin are counted once.
+export function videoCost(video, { accountRent } = {}) {
+  const parts = [
+    estimateCost(bytesOf(video.body), { accountRent }),
+    estimateCost(bytesOf(videoRow("x".repeat(88), video.card, { toBase58: () => "x".repeat(44) })), { accountRent: 0 }),
+    estimateCost(bytesOf(video.card.poster) + 120, { accountRent: 0 }),
+  ];
+  const sum = (key) => parts.reduce((total, part) => total + part[key], 0);
+  const out = { chunks: sum("chunks"), network: sum("network"), codeInFee: sum("codeInFee"), rent: sum("rent") };
+  return { ...out, total: parts[0].total + parts.slice(1).reduce((total, part) => total + part.network + part.codeInFee + part.rent, 0) };
+}
+
+// Put a video on SolTube: the mp4 as its own inscription, then the list row
+// that points at it. `video` is { body, card } and gains `src` once the mp4 is
+// on chain, so a second call after a failed row write does not upload and pay
+// for the mp4 again. The burner is funded once and left funded: the caller
+// writes the coin's image next and that write sweeps the leftover.
+export async function uploadVideo({ connection, wallet, burner, video, onProgress }) {
+  const { total } = videoCost(video, { accountRent: await getAccountRent(connection, burner.publicKey) });
+  await topUp(connection, wallet, burner.publicKey, total);
+  if (!video.src) video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, "light");
+  const row = videoRow(video.src, video.card, wallet.publicKey);
+  const userInvPda = contract.getUserInventoryPda(wallet.publicKey, programId);
+  const sig = await writer.writeRow(connection, burner, dbRootSeed, soltubeSeed, row, false, [userInvPda], { speed: "light" });
+  return { sig, row: JSON.parse(row) };
 }

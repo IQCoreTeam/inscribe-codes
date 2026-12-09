@@ -29,12 +29,14 @@ export async function readBoard(limit = 24, before) {
 // Per-wallet inscriptions: the gateway indexes by the wallet-derived inventory
 // PDA, so burner-signed writes list under the owner. /assets gives signatures;
 // /slice decodes them; rows without a kind (init/session txs) decode empty.
+// /slice decodes any row by its signature, so a wallet's SolTube uploads come
+// back in the same answer: rows with a src and no kind, returned as kind "video".
 export async function readMine(pubkey, limit = 24) {
   const idx = await gwFetch("/user/" + pubkey + "/assets?limit=" + limit);
   const sigs = ((idx && idx.assets) || idx || []).map((a) => a.signature || a.txSignature || a).filter(Boolean);
   if (!sigs.length) return { rows: [] };
   const data = await gwFetch("/table/" + feedTable + "/slice?sigs=" + sigs.join(","));
-  return { rows: normalize(data && data.rows).filter((r) => r && r.kind) };
+  return { rows: normalize(data && data.rows).map((r) => (r && !r.kind && r.src ? { ...r, kind: "video" } : r)).filter((r) => r && r.kind) };
 }
 
 // Launched coins: kind=token rows are the launch registry, but they sit at
@@ -65,8 +67,8 @@ export async function readRow(sig, table = feedTable) {
 
 // Warm the gateway's durable index right after a confirmed write; best-effort.
 // extra.signer (the owner wallet) invalidates that wallet's inventory cache.
-export function notify(sig, row, extra = {}) {
-  return fetch(GATEWAYS[0] + "/table/" + feedTable + "/notify", {
+export function notify(sig, row, extra = {}, table = feedTable) {
+  return fetch(GATEWAYS[0] + "/table/" + table + "/notify", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ txSignature: sig, row, ...extra }),

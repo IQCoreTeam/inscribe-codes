@@ -15,6 +15,7 @@ import { tickerChip } from "../../ui/cur.js";
 import { session } from "../nft/session.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { estimateCost } from "../../chain/burner.js";
+import { videoCost } from "../../chain/feed.js";
 import { nav, paintWalletPill as paintNavWallet } from "../../ui/nav.js";
 
 const hasMarketPrice = (row) => Number.isFinite(Number(row.priceUsd)) && Number(row.priceUsd) > 0;
@@ -125,20 +126,27 @@ ${nav("token")}
 
 }
 
-// Open the launcher on a SolTube video: its poster frame becomes the staged
-// image and its title the coin name. The poster comes from a row anyone can
-// write and is placed in markup, so only a plain base64 image is accepted.
+// Launch from a SolTube video row: its poster frame becomes the staged image
+// and its title the coin name. The poster comes from a row anyone can write
+// and is placed in markup, so only a plain base64 image is accepted.
+const posterOf = (row) => (row && /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(String(row.poster)) ? row.poster : null);
+function useVideo(row) {
+  const poster = posterOf(row);
+  st.tab = "image"; st.picked = null;
+  if (!poster) { st.error = "That SolTube video could not be loaded. Pick an image to launch instead."; return; }
+  const title = String(row.title || "").trim();
+  st.error = null;
+  st.video = { sig: row.__txSignature, who: String(row.who || ""), poster };
+  st.staged = { tab: "image", kind: "image", body: poster, label: (title || "SolTube video") + " · video poster", bytes: poster.length };
+  st.name = title.slice(0, 32);
+}
+
+// ?video=<sig>: open the launcher on that video.
 async function stageVideo(root, sig) {
   const row = await readRow(sig, soltubeTable).catch(() => null);
   if (!root.isConnected) return;
-  const poster = row && /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+=*$/.test(String(row.poster)) ? row.poster : null;
-  st.open = true; st.phase = "menu"; st.tab = "image"; st.picked = null;
-  if (!poster) { st.error = "That SolTube video could not be loaded. Pick an image to launch instead."; return paintModal(root); }
-  const title = String(row.title || "").trim();
-  st.error = null;
-  st.video = { sig, who: String(row.who || ""), poster };
-  st.staged = { tab: "image", kind: "image", body: poster, label: (title || "SolTube video") + " · video poster", bytes: poster.length };
-  st.name = title.slice(0, 32);
+  st.open = true; st.phase = "menu";
+  useVideo(row);
   paintModal(root);
 }
 
@@ -189,6 +197,7 @@ function switchChain(root, chain) {
   if (st.chain === chain) return;
   st.chain = chain;
   st.open = false; st.picked = null; st.staged = null;
+  if (st.tab === "video") st.tab = "text";
   st.sol.mine = null; st.hood.mine = null;
   st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
   paintChainNav(root);
@@ -417,7 +426,8 @@ async function copyText(btn, text) {
 }
 
 // ── launch layer ────────────────────────────────────────────────────────────
-const TABS = [["text", "TEXT"], ["ascii", "ASCII"], ["image", "IMAGE"], ["file", "FILE"], ["pick", "MY INSCRIPTIONS"]];
+// VIDEO uploads to SolTube, which lives on Solana only.
+const TABS = [["text", "TEXT"], ["ascii", "ASCII"], ["image", "IMAGE"], ["video", "VIDEO"], ["file", "FILE"], ["pick", "MY INSCRIPTIONS"]];
 const STEP = {
   text: { title: "Step 1 of 2: write your text", img: "step_text",
     blurb: "Your token starts as text written to the chain. Type it here; the coin page will show it forever." },
@@ -425,6 +435,8 @@ const STEP = {
     blurb: "Pick an image and we turn it into ASCII art on chain. Tune the font size and spacing, then launch." },
   image: { title: "Step 1 of 2: pick your image", img: "step_image",
     blurb: "Your token needs an image that lives on chain. Upload a new one, or pick one you already saved under My inscriptions." },
+  video: { title: "Step 1 of 2: pick your video", img: "step_image",
+    blurb: "Your video goes on SolTube, stored on chain. Its first frame becomes the coin's image and the coin page links back to it." },
   file: { title: "Step 1 of 2: pick your file", img: "step_file",
     blurb: "Any file can back a token. Up to " + CAP_KB + " KB in the browser; bigger files go through the SDK." },
   pick: { title: "Step 1 of 2: choose a saved inscription", img: "step_pick",
@@ -459,13 +471,17 @@ function stagedBytes() {
   return st.staged && st.staged.tab === st.tab ? st.staged.bytes : 0;
 }
 
+// What the staged content costs to write. A video is three writes, not one.
+const stagedCost = () => (st.tab === "video" ? videoCost(st.staged) : estimateCost(stagedBytes()));
+
 function sizeLine() {
   const bytes = stagedBytes();
   if (!bytes) return "";
   const kb = (bytes / 1024).toFixed(1) + " KB";
   if (st.chain !== "solana") return kb + " -> 3 signatures (the burner uploads the batches)";
-  const e = estimateCost(bytes);
-  return kb + " -> " + e.chunks + " chunk" + (e.chunks > 1 ? "s" : "");
+  const e = stagedCost();
+  // Measured on the default RPC: about 0.7 seconds a chunk.
+  return kb + " -> " + e.chunks + " chunk" + (e.chunks > 1 ? "s" : "") + (st.tab === "video" ? ", about " + Math.max(1, Math.ceil(e.chunks * 0.7 / 60)) + " min to upload" : "");
 }
 
 function detailsHtml() {
@@ -474,7 +490,7 @@ function detailsHtml() {
   const kb = (bytes / 1024).toFixed(1) + " KB";
   const rows = st.chain === "solana"
     ? (() => {
-        const e = estimateCost(bytes);
+        const e = stagedCost();
         return [["size", kb], ["parts", e.chunks + " chunk" + (e.chunks > 1 ? "s" : "")],
           ["network fee", (e.network / 1e9).toFixed(5) + " SOL"],
           ["service fee", (e.codeInFee / 1e9).toFixed(5) + " SOL"],
@@ -505,7 +521,7 @@ function asciiBox(label, hint, decId, val, incId, note) {
 }
 
 function menuHtml() {
-  const tabs = TABS.map(([id, label]) =>
+  const tabs = TABS.filter(([id]) => id !== "video" || st.chain === "solana").map(([id, label]) =>
     `<button class="tk_tab chip ${st.tab === id ? "live" : ""}" data-tab="${id}" style="padding:8px 12px;font-size:12px">${label}</button>`).join("");
   const step = STEP[st.tab];
   const dash = "border:1px dashed var(--acc);text-align:center;cursor:pointer;display:block";
@@ -536,6 +552,20 @@ function menuHtml() {
     </label>
     ${staged && staged.kind === "image" ? `<img src="${staged.body}" alt="" style="margin-top:10px;max-height:160px;border:1px solid var(--line)">` : ""}
     ${st.tab === "file" ? `<a href="${SDK_DOCS}" target="_blank" rel="noopener" style="margin-top:10px;display:flex;justify-content:space-between;border:1px solid #b07a1a;padding:10px 14px;font:400 11px/1.6 'Silkscreen',monospace;color:var(--mut);text-decoration:none"><span>bigger than ${CAP_KB} KB?</span><span style="color:#b07a1a">upload from the terminal -></span></a>` : ""}`;
+  } else if (st.tab === "video") {
+    const staged = st.staged && st.staged.tab === "video" ? st.staged : null;
+    const busy = st.staging && st.staging.tab === "video";
+    content = `<label style="${dash};padding:26px;font:400 14px/1.9 'Jersey 15',monospace;color:var(--mut)${busy ? ";border-color:var(--acc);cursor:progress" : ""}">
+      ${busy ? `<span class="ttyspin" style="color:var(--acc)" id="tk_vbusy">Shrinking ${esc(st.staging.name)}…</span><br><span class="sm">Making it small enough to live on chain. Nothing is uploaded yet.</span>`
+        : staged ? esc(staged.label) : `Pick a video<br><span class="sm">MP4 or WebM. You see the size and the price before anything is paid.</span>`}
+      <input id="tk_vfile" type="file" accept="video/mp4,video/webm" ${busy ? "disabled" : ""} style="display:none">
+    </label>
+    ${staged ? `<div style="display:flex;gap:12px;margin-top:10px;align-items:flex-end;flex-wrap:wrap">
+      <img src="${staged.card.poster}" alt="" style="max-height:120px;border:1px solid var(--line)">
+      <label class="sm" style="flex:1 1 240px">Title on SolTube
+        <input id="tk_vtitle" maxlength="100" value="${esc(staged.card.title)}" style="width:100%;box-sizing:border-box;margin-top:6px;background:var(--bg);color:var(--acc);border:1px solid var(--acc);font:400 16px/1.6 'Jersey 15',monospace;padding:8px 10px;outline:none">
+      </label>
+    </div>` : ""}`;
   } else {
     content = walletAddr()
       ? `<div id="tk_minelist"><div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${skeleton(6, "tk")}</div></div>`
@@ -655,6 +685,10 @@ function wireModalEvents(root, modal) {
   if (text) { text.oninput = () => { st.text = text.value; st.picked = null; refreshEstimate(modal); }; text.focus(); }
   const file = modal.querySelector("#tk_file");
   if (file) file.onchange = () => stageFile(root, file.files[0]);
+  const vfile = modal.querySelector("#tk_vfile");
+  if (vfile) vfile.onchange = () => stageVideoFile(root, vfile.files[0]);
+  const vtitle = modal.querySelector("#tk_vtitle");
+  if (vtitle) vtitle.oninput = () => { st.staged.card.title = vtitle.value.trim() || st.staged.name; };
   const afile = modal.querySelector("#tk_afile");
   if (afile) afile.onchange = () => stageAsciiSource(root, afile.files[0]);
   for (const [id, delta, key] of [["tk_fdec", -1, "font"], ["tk_finc", 1, "font"], ["tk_sdec", -1, "spacing"], ["tk_sinc", 1, "spacing"]]) {
@@ -790,6 +824,33 @@ async function stageFile(root, f) {
   paintModal(root);
 }
 
+// A picked video is re-encoded small and its poster frame taken, all in the
+// page; the upload itself starts with Continue.
+async function stageVideoFile(root, f) {
+  if (!f || st.staging) return;
+  st.staging = { tab: "video", name: f.name }; st.staged = null; st.error = null;
+  paintModal(root);
+  try {
+    const { prepareVideo } = await import("../../ui/video.js");
+    const out = await prepareVideo(f, (p) => {
+      const line = root.querySelector("#tk_vbusy");
+      if (line) line.textContent = "Shrinking " + f.name + " " + Math.round(p * 100) + "%";
+    });
+    const body = await dataUrlOf(out.mp4);
+    const name = f.name.replace(/\.[^.]+$/, "").slice(0, 100);
+    st.staged = {
+      tab: "video", kind: "video", body, bytes: body.length, name,
+      card: { title: name, poster: await dataUrlOf(out.poster), dur: out.dur, res: out.res, size: out.mp4.size },
+      label: f.name + " · " + Math.floor(out.dur / 60) + ":" + String(out.dur % 60).padStart(2, "0") + " · " + (out.mp4.size / 1048576).toFixed(1) + " MB",
+    };
+    st.picked = null;
+  } catch (e) {
+    st.error = String((e && e.message) || e);
+  }
+  st.staging = null;
+  paintModal(root);
+}
+
 function stageAsciiSource(root, f) {
   if (!f) return;
   const reader = new FileReader();
@@ -821,13 +882,18 @@ async function loadMine(root) {
   const mine = side.mine;
   if (!mine.length) { el.innerHTML = '<div style="text-align:center;padding:16px 0"><div class="big">Nothing saved yet</div><p class="sm">Upload an image first. It is saved on chain, then you come straight back here to launch it.</p></div>'; return; }
   el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-height:236px;overflow-y:auto">' + mine.map((r, i) => {
-    const isImg = typeof r.body === "string" && r.body.startsWith("data:image/");
+    const picture = r.kind === "video" ? posterOf(r) : typeof r.body === "string" && r.body.startsWith("data:image/") ? r.body : null;
     return `<div class="tk_pickit" data-i="${i}" style="border:1px solid ${st.picked === r ? "var(--acc)" : "var(--line)"};cursor:pointer">
-      <div style="aspect-ratio:7/4;overflow:hidden;background:var(--panel);display:grid;place-items:center">${isImg ? `<img src="${r.body}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span class="sm">${esc(r.kind)}</span>`}</div>
-      <div style="padding:7px 9px" class="sm"><span class="chip" style="padding:1px 6px">${esc(r.kind)}</span> ${fmtWhen(r.__blockTime)}<div style="margin-top:4px">${esc(shortAddr(r.__txSignature || ""))}</div></div>
+      <div style="aspect-ratio:7/4;overflow:hidden;background:var(--panel);display:grid;place-items:center">${picture ? `<img src="${picture}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span class="sm">${esc(r.kind)}</span>`}</div>
+      <div style="padding:7px 9px" class="sm"><span class="chip" style="padding:1px 6px">${esc(r.kind)}</span> ${fmtWhen(r.__blockTime)}<div style="margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.kind === "video" && r.title ? r.title : shortAddr(r.__txSignature || ""))}</div></div>
     </div>`;
   }).join("") + "</div>";
-  for (const it of el.querySelectorAll(".tk_pickit")) it.onclick = () => { st.picked = mine[Number(it.dataset.i)]; st.staged = null; paintModal(root); };
+  for (const it of el.querySelectorAll(".tk_pickit")) it.onclick = () => {
+    const r = mine[Number(it.dataset.i)];
+    // A video launches through its poster, staged on the image tab.
+    if (r.kind === "video") useVideo(r); else { st.picked = r; st.staged = null; }
+    paintModal(root);
+  };
 }
 
 function liveProgress(root, pct, label) {
@@ -852,19 +918,33 @@ async function startInscribe(root) {
     st.phase = "form";
     return paintModal(root);
   }
-  const kind = st.tab === "text" ? "text" : st.tab === "ascii" ? "ascii" : st.staged.kind;
-  const body = st.tab === "text" ? st.text : st.tab === "ascii" ? st.ascii.out : st.staged.body;
   st.phase = "inscribing"; st.progress = 2; st.stepLabel = "preparing"; st.error = null;
   paintModal(root);
   try {
     const who = walletAddr();
-    let sig;
+    // Read at the write, not before: a video upload stages its poster first.
+    const staged = () => (st.tab === "text" ? ["text", st.text] : st.tab === "ascii" ? ["ascii", st.ascii.out] : [st.staged.kind, st.staged.body]);
+    let sig, kind, body;
     if (st.chain === "solana") {
       liveProgress(root, 4, "deriving your burner key (one signature)");
       const connection = rpcConnect();
       const burner = await ensureSolBurner();
-      liveProgress(root, 10, "funding + writing to chain");
-      const { inscribeRow } = await import("../../chain/feed.js");
+      const { inscribeRow, uploadVideo } = await import("../../chain/feed.js");
+      if (st.tab === "video") {
+        // The video goes on SolTube first. From there it is a launch from a
+        // SolTube video like any other: its poster is written as the image.
+        liveProgress(root, 10, "funding + uploading the video to SolTube");
+        const up = await uploadVideo({
+          connection, wallet: st.sol.wallet, burner, video: st.staged,
+          onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
+        });
+        notify(up.sig, up.row, {}, soltubeTable);
+        useVideo({ ...up.row, __txSignature: up.sig });
+        if (st.error) throw new Error(st.error);
+        st.sol.mine = null;
+      }
+      [kind, body] = staged();
+      liveProgress(root, 10, videoSrc() ? "writing the coin's image" : "funding + writing to chain");
       ({ sig } = await inscribeRow({
         connection, wallet: st.sol.wallet, burner, kind, body, speed: "light",
         onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.85)),
@@ -872,6 +952,7 @@ async function startInscribe(root) {
       }));
       notify(sig, { kind, body, who });
     } else {
+      [kind, body] = staged();
       const { inscribeEvm, notifyEvm } = await import("../../chain/evm.js");
       ({ sig } = await inscribeEvm({
         kind, body, who,
