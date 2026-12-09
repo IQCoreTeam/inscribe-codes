@@ -8,7 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
-import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
+import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, mediaUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
 import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
 import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
@@ -43,7 +43,8 @@ const st = {
   // A video upload that did not finish, found again after a reload: the staged
   // video as it was, plus the wallet that started it.
   kept: null,
-  // The SolTube video a ?video= link asked to launch: { sig, who, poster }.
+  // The SolTube video being launched: { sig, src, who, poster }; src is the
+  // inscription that holds the mp4.
   // Its poster is staged as the coin's image; see videoSrc().
   video: null,
   name: "", symbol: "", desc: "", buy: "", xlink: "",
@@ -145,7 +146,7 @@ function useVideo(row) {
   if (!poster) { st.error = "That SolTube video could not be loaded. Pick an image to launch instead."; return; }
   const title = String(row.title || "").trim();
   st.error = null;
-  st.video = { sig: row.__txSignature, who: String(row.who || ""), poster };
+  st.video = { sig: row.__txSignature, src: String(row.src || ""), who: String(row.who || ""), poster };
   st.staged = { tab: "image", kind: "image", body: poster, label: (title || "SolTube video") + " · video poster", bytes: poster.length };
   st.name = title.slice(0, 32);
 }
@@ -924,9 +925,9 @@ async function loadMine(root) {
   }
   const mine = side.mine;
   if (!mine.length) { el.innerHTML = '<div style="text-align:center;padding:16px 0"><div class="big">Nothing saved yet</div><p class="sm">Upload an image first. It is saved on chain, then you come straight back here to launch it.</p></div>'; return; }
-  el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-height:236px;overflow-y:auto">' + mine.map((r, i) => {
+  el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-height:236px;overflow-y:auto">' + mine.map((r, i) => {
     const picture = r.kind === "video" ? posterOf(r) : typeof r.body === "string" && r.body.startsWith("data:image/") ? r.body : null;
-    return `<div class="tk_pickit" data-i="${i}" style="border:1px solid ${st.picked === r ? "var(--acc)" : "var(--line)"};cursor:pointer">
+    return `<div class="tk_pickit" data-i="${i}" style="min-width:0;border:1px solid ${st.picked === r ? "var(--acc)" : "var(--line)"};cursor:pointer">
       <div style="aspect-ratio:7/4;overflow:hidden;background:var(--panel);display:grid;place-items:center">${picture ? `<img src="${picture}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span class="sm">${esc(r.kind)}</span>`}</div>
       <div style="padding:7px 9px" class="sm"><span class="chip" style="padding:1px 6px">${esc(r.kind)}</span> ${fmtWhen(r.__blockTime)}<div style="margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.kind === "video" && r.title ? r.title : shortAddr(r.__txSignature || ""))}</div></div>
     </div>`;
@@ -1096,6 +1097,13 @@ async function launchSolana(root) {
     properties: { category: "image", files: [{ uri: image, type: "image/png" }] },
   };
   if (st.xlink) meta.twitter = st.xlink;
+  // The video rides in the Metaplex field wallets and explorers play. Not in
+  // pump.fun's own `video` field: its player only loads from pump's storage,
+  // by file name, and would show a broken player in place of the image.
+  if (videoSrc()) {
+    meta.animation_url = mediaUrl(videoSrc().src);
+    meta.properties = { category: "video", files: [...meta.properties.files, { uri: meta.animation_url, type: "video/mp4" }] };
+  }
   // Warm the gateway caches: pump fetches uri + image with short timeouts and a
   // cold reassembly (~25s) would cache as a permanent miss.
   try { fetch(image, { mode: "no-cors" }); } catch (e) {}

@@ -76,6 +76,8 @@ export function notify(sig, row, extra = {}, table = feedTable) {
 }
 
 export const imgUrl = (sig) => GATEWAYS[0] + "/img/" + sig + ".png";
+// An inscribed video or audio file, streamed by byte range.
+export const mediaUrl = (sig) => GATEWAYS[0] + "/media/" + sig;
 export const metaUrl = (sig) => GATEWAYS[0] + "/token-meta/" + sig;
 // The coin's inscribed metadata JSON (description, links, attributes); null when unknown.
 export const readTokenMeta = (sig) => gwFetch("/token-meta/" + sig);
