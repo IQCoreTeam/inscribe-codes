@@ -85,12 +85,16 @@ export function videoCost(video, { accountRent } = {}) {
 // Put a video on SolTube: the mp4 as its own inscription, then the list row
 // that points at it. `video` is { body, card } and gains `src` once the mp4 is
 // on chain, so a second call after a failed row write does not upload and pay
-// for the mp4 again. The burner is funded once and left funded: the caller
+// for the mp4 again; onUploaded fires at that moment so the caller can keep
+// `src` past a reload. The burner is funded once and left funded: the caller
 // writes the coin's image next and that write sweeps the leftover.
-export async function uploadVideo({ connection, wallet, burner, video, onProgress }) {
+export async function uploadVideo({ connection, wallet, burner, video, onProgress, onUploaded }) {
   const { total } = videoCost(video, { accountRent: await getAccountRent(connection, burner.publicKey) });
   await topUp(connection, wallet, burner.publicKey, total);
-  if (!video.src) video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, "light");
+  if (!video.src) {
+    video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, "light");
+    await onUploaded();
+  }
   const row = videoRow(video.src, video.card, wallet.publicKey);
   const userInvPda = contract.getUserInventoryPda(wallet.publicKey, programId);
   const sig = await writer.writeRow(connection, burner, dbRootSeed, soltubeSeed, row, false, [userInvPda], { speed: "light" });

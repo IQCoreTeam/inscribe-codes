@@ -16,6 +16,7 @@ import { session } from "../nft/session.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { estimateCost } from "../../chain/burner.js";
 import { videoCost } from "../../chain/feed.js";
+import { keep, kept, drop } from "../../ui/kept.js";
 import { nav, paintWalletPill as paintNavWallet } from "../../ui/nav.js";
 
 const hasMarketPrice = (row) => Number.isFinite(Number(row.priceUsd)) && Number(row.priceUsd) > 0;
@@ -39,6 +40,9 @@ const st = {
   staging: null, // the file being read and compressed right now: { tab, name }
   ascii: { dataUrl: null, font: 8, spacing: -2, out: "" },
   srcSig: null, srcKind: null,
+  // A video upload that did not finish, found again after a reload: the staged
+  // video as it was, plus the wallet that started it.
+  kept: null,
   // The SolTube video a ?video= link asked to launch: { sig, who, poster }.
   // Its poster is staged as the coin's image; see videoSrc().
   video: null,
@@ -104,6 +108,11 @@ ${nav("token")}
   root.querySelector("#tk_filter").onchange = (e) => { st.filter = e.target.value; paintCards(root); };
   root.querySelector("#tk_open").onclick = () => { st.open = true; st.phase = "menu"; st.error = null; paintModal(root); };
   if (video) void stageVideo(root, video);
+  else kept("video").then((upload) => {
+    if (!upload || !root.isConnected || st.chain !== "solana") return;
+    st.kept = upload; st.open = true; st.phase = "menu"; st.tab = "video";
+    paintModal(root);
+  }).catch(() => {});
   const tipx = root.querySelector("#tk_tipx");
   if (tipx) tipx.onclick = () => { const t = root.querySelector("#tk_tip"); if (t) t.remove(); };
 
@@ -582,6 +591,10 @@ function menuHtml() {
         <p style="margin:0;max-width:58ch;font:400 15px/1.6 'Jersey 15',monospace;color:var(--ink);padding:4px 12px;${strip}">${esc(step.blurb)}</p>
       </div>
     </div>
+    ${st.kept && st.chain === "solana" ? `<div class="sm" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:12px;border:1px solid #b07a1a;padding:10px 12px">
+      <span style="flex:1 1 240px;min-width:0;overflow-wrap:anywhere"><span style="color:#e0a84e">Unfinished upload</span> · ${esc(st.kept.label)} · wallet ${esc(shortAddr(st.kept.who))}</span>
+      <span class="lnk" id="tk_resume">Resume</span><span class="lnk" id="tk_discard">Discard</span>
+    </div>` : ""}
     <div style="display:flex;gap:8px;flex-wrap:wrap">${tabs}</div>
     <div style="margin-top:12px">${content}</div>
     ${st.tab === "text" || st.tab === "ascii" || (st.staged && st.staged.tab === st.tab) ? `<div class="sm" id="tk_size" style="margin-top:8px">${sizeLine()}</div>` : ""}
@@ -685,6 +698,10 @@ function wireModalEvents(root, modal) {
   if (text) { text.oninput = () => { st.text = text.value; st.picked = null; refreshEstimate(modal); }; text.focus(); }
   const file = modal.querySelector("#tk_file");
   if (file) file.onchange = () => stageFile(root, file.files[0]);
+  const resume = modal.querySelector("#tk_resume");
+  if (resume) resume.onclick = () => resumeVideo(root);
+  const discard = modal.querySelector("#tk_discard");
+  if (discard) discard.onclick = () => discardVideo(root);
   const vfile = modal.querySelector("#tk_vfile");
   if (vfile) vfile.onchange = () => stageVideoFile(root, vfile.files[0]);
   const vtitle = modal.querySelector("#tk_vtitle");
@@ -851,6 +868,32 @@ async function stageVideoFile(root, f) {
   paintModal(root);
 }
 
+// Pick an unfinished upload back up: the same bytes go to the same burner, so
+// the chunks already on chain are skipped and nothing is paid for twice.
+async function resumeVideo(root) {
+  if (!walletAddr()) { await st.connectWallet().catch((e) => alert(e.message)); if (!walletAddr()) return; }
+  if (walletAddr() !== st.kept.who) {
+    st.error = "This upload was started by wallet " + shortAddr(st.kept.who) + ". Connect that wallet to resume it.";
+    return paintModal(root);
+  }
+  const { who, ...staged } = st.kept;
+  st.tab = "video"; st.staged = staged; st.picked = null;
+  startInscribe(root);
+}
+
+// Forget an unfinished upload and return what its burner still holds.
+async function discardVideo(root) {
+  const mine = walletAddr() === st.kept.who;
+  st.kept = null;
+  await drop("video").catch(() => {});
+  paintModal(root);
+  if (!mine) return;
+  try {
+    const { sweep } = await import("../../chain/burner.js");
+    await sweep(rpcConnect(), await ensureSolBurner(), st.sol.wallet.publicKey);
+  } catch (e) { console.warn("[video] nothing swept back:", e && e.message); }
+}
+
 function stageAsciiSource(root, f) {
   if (!f) return;
   const reader = new FileReader();
@@ -934,11 +977,18 @@ async function startInscribe(root) {
         // The video goes on SolTube first. From there it is a launch from a
         // SolTube video like any other: its poster is written as the image.
         liveProgress(root, 10, "funding + uploading the video to SolTube");
+        // Kept before the first chunk and again once the mp4 is on chain, so a
+        // reload at any point can pick the upload back up.
+        const job = st.staged;
+        const remember = () => keep("video", { ...job, who }).then(() => { st.kept = { ...job, who }; }, () => {});
+        await remember();
         const up = await uploadVideo({
-          connection, wallet: st.sol.wallet, burner, video: st.staged,
+          connection, wallet: st.sol.wallet, burner, video: job, onUploaded: remember,
           onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
         });
         notify(up.sig, up.row, {}, soltubeTable);
+        st.kept = null;
+        drop("video").catch(() => {});
         useVideo({ ...up.row, __txSignature: up.sig });
         if (st.error) throw new Error(st.error);
         st.sol.mine = null;
