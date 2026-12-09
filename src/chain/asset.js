@@ -98,7 +98,7 @@ export async function readAsset(connection, assetAddress, onStep) {
     step("image");
     try {
       const row = JSON.parse(await readInscription(connection, C));
-      imageDataUrl = row.body || null; // "data:<mime>;base64,..."
+      imageDataUrl = row.body || row.poster || null; // "data:<mime>;base64,..."; a video row carries its poster
     } catch (e) { imageDataUrl = null; } // best-effort; metadata already carries the pointer
   }
   return { ...account, C, metadata, imageDataUrl };

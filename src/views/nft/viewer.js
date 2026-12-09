@@ -6,6 +6,7 @@
 import { esc, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { connect as rpcConnect, setRpc, hasOwnRpc, explorerTx } from "../../chain/rpc.js";
+import { mediaUrl, posterUrl } from "../../services/gateway.js";
 import { frame } from "./launchpad.js";
 import { addr, paintWalletPill } from "./session.js";
 
@@ -57,12 +58,16 @@ function viewerHtml(a, info, listing, headerRight) {
   const std = (a.attributes && a.attributes.std) || "iqnft-0.1";
   const pips = [0, 1, 2, 3].map((i) => `<i class="${i < LEVEL[tier] ? "on" : ""}"></i>`).join("");
   const extra = ((a.metadata && a.metadata.attributes) || []).filter((x) => !["index", "inscription", "metadata", "std"].includes(x.trait_type));
+  // A video NFT plays in the frame. The address comes from metadata anyone can
+  // write, so only one that points at our gateway's media route is used.
+  const media = String((a.metadata && a.metadata.animation_url) || "");
+  const video = media.startsWith(mediaUrl("")) ? media : null;
   return `
 <div class="win nf-win nf-viewer ${tier}">
   <div class="wh"><span class="nf-vtitle">${esc(a.name)}</span>${tier && tier !== "common" ? `<span class="nf-vchip">${esc(tier)}</span>` : ""}${headerRight}</div>
   <div class="nf-vgrid">
     <div class="nf-vcenter">
-      <div class="nf-vframe ${tier}" id="nv_frame">${a.imageUrl ? `<img src="${esc(a.imageUrl)}" alt="${esc(a.name)}">` : '<span class="cm">no image pointer</span>'}<span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span></div>
+      <div class="nf-vframe ${tier}" id="nv_frame">${video ? `<video src="${esc(video)}" poster="${esc(posterUrl(a.C || ""))}" controls playsinline preload="metadata"></video>` : a.imageUrl ? `<img src="${esc(a.imageUrl)}" alt="${esc(a.name)}">` : '<span class="cm">no image pointer</span>'}<span class="c tl"></span><span class="c tr"></span><span class="c bl"></span><span class="c br"></span></div>
       <div class="nf-vcap"><span>${idx != null ? "#" + idx : ""}</span><span>/img/C.png</span></div>
     </div>
     <div class="nf-vleft">

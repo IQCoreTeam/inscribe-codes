@@ -1,6 +1,7 @@
 // Single 1/1 mint: turn an inscription the wallet already made (C) into an NFT
 // in the global single collection. Entry: ?view=nft&single=<C> (the iqlabs.dev
-// viewer's MINT AS NFT button links here).
+// viewer's MINT AS NFT button links here). C is a feed row or a SolTube video
+// row; a video mints with its poster as the image and the mp4 as its media.
 import { esc, shortAddr } from "../../ui/fmt.js";
 import { readRow } from "../../services/gateway.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
@@ -10,7 +11,8 @@ import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./s
 export async function render(root, C) {
   const body = frame(root, '<div class="nf-note">reading the inscription...</div>', { label: "Back", href: "?view=nft" });
   paintWalletPill(root.querySelector("#nav_wallet"), () => paint(root, body, C));
-  st.row = await readRow(C).catch(() => null);
+  const row = await readRow(C).catch(() => null);
+  st.row = row && !row.kind && row.src ? { ...row, kind: "video" } : row;
   paint(root, body, C);
 }
 
@@ -24,11 +26,12 @@ function paint(root, body, C) {
     body.innerHTML = win(`<div class="cm">No inscription found for <span style="word-break:break-all;color:var(--ink2)">${esc(C)}</span>. It may still be indexing; retry in a minute, or check the tx on <a href="${esc(explorerTx(C))}" target="_blank" rel="noopener" style="color:var(--acc)">solscan</a>.</div>`);
     return;
   }
-  const isImg = typeof row.body === "string" && row.body.startsWith("data:image/");
+  // A row anyone can write is placed in markup: only a plain base64 image.
+  const picture = [row.body, row.poster].find((v) => /^data:image\/(webp|png|jpeg|gif);base64,[A-Za-z0-9+/]+=*$/.test(String(v)));
   const mine = addr() && String(row.who || "").toLowerCase() === addr().toLowerCase();
   body.innerHTML = win(`
     <div class="nf-singlegrid">
-      <div class="ah-prev">${isImg ? `<img src="${row.body}" alt="">` : `<div class="cm" style="padding:12px">${esc(row.kind)} inscription</div>`}</div>
+      <div class="ah-prev">${picture ? `<img src="${picture}" alt="">` : `<div class="cm" style="padding:12px">${esc(row.kind)} inscription</div>`}</div>
       <div>
         <div class="kv"><span>inscription</span><span>${esc(shortAddr(C))}</span></div>
         <div class="kv"><span>kind</span><span>${esc(row.kind)}</span></div>
@@ -38,7 +41,7 @@ function paint(root, body, C) {
     </div>
     ${!addr() ? '<div class="nf-connectmint" id="ns_conn" style="margin-top:16px">Connect the wallet that made this inscription</div>'
       : !mine ? `<div class="cm" style="margin-top:16px;color:#b07a1a">Only the wallet that made this inscription (${esc(shortAddr(row.who || ""))}) can mint it as an NFT.</div>`
-      : `<div style="margin-top:16px"><div class="fl">NFT name</div><input class="inp" id="ns_name" value="${esc(st.name)}" maxlength="60" placeholder="my inscription #1"></div>
+      : `<div style="margin-top:16px"><div class="fl">NFT name</div><input class="inp" id="ns_name" value="${esc(st.name)}" maxlength="60" placeholder="${esc(String(row.title || "my inscription #1").slice(0, 60))}"></div>
       <div class="cm" style="margin-top:10px">One funding signature covers the details inscription and the register rents (about 0.02 SOL budget; the leftover sweeps back). No price: this is your own content.</div>
       <div class="cm" id="ns_status" style="margin-top:8px"></div>
       <button class="btn nf-mintbtn" id="ns_mint" style="margin-top:10px">Mint as NFT</button>`}`);
@@ -64,7 +67,7 @@ async function run(root, body, C, row) {
     const burner = await ensureBurner();
     const { mintSingle } = await import("../../chain/nft.js");
     const result = await mintSingle({
-      connection, wallet: session.wallet, burner, C, name: st.name.trim(), kind: row.kind,
+      connection, wallet: session.wallet, burner, C, name: st.name.trim(), kind: row.kind, video: row.kind === "video" ? row.src : null,
       onStage: (s) => { if (LINES[s]) status.textContent = LINES[s]; },
     });
     body.innerHTML = `<div class="win nf-win nf-single"><div class="wh"><span>Single 1 / 1</span></div><div class="nf-wizbody" style="text-align:center">

@@ -16,7 +16,7 @@ import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck, TOKEN_ACCOU
 import { ataOf, createAtaIx, transferIx, tokenBalance, mintDecimals } from "./token.js";
 import { writeFeedRow } from "./feed.js";
 import { call, collection as getCollection, curOf } from "../services/nft-backend.js";
-import { notify, imgUrl } from "../services/gateway.js";
+import { notify, imgUrl, posterUrl, mediaUrl } from "../services/gateway.js";
 
 // One popup funds the whole mint, so the budget is generous and the remainder
 // sweeps back: deposit + price + the program's platform fee + register-time
@@ -242,7 +242,8 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
 // into a 1/1 NFT in the global single collection. No reserve, no price, no
 // Arweave: the content already exists on chain. Checkpointed under "single:"
 // (collection slugs cannot contain ':', so no collision with mint keys).
-export async function mintSingle({ connection, wallet, burner, C, name, kind, onStage }) {
+// video: for a SolTube row, the signature of the inscription holding its mp4.
+export async function mintSingle({ connection, wallet, burner, C, name, kind, video, onStage }) {
   const who = wallet.publicKey.toBase58();
   const burnerPk = burner.publicKey.toBase58();
   const stage = (s, x) => { try { onStage && onStage(s, x); } catch (e) {} };
@@ -274,6 +275,15 @@ export async function mintSingle({ connection, wallet, burner, C, name, kind, on
         { trait_type: "chain", value: "solana" },
       ],
     };
+    // A video NFT: the gateway serves the row's poster at the image address
+    // and the mp4 at the media address, named in the fields marketplaces play.
+    if (video) {
+      meta.image = posterUrl(C);
+      meta.animation_url = mediaUrl(video);
+      meta.external_url = "https://iqlabs.dev/?menu=soltube&v=" + C;
+      meta.attributes.push({ trait_type: "video", value: video });
+      meta.properties = { category: "video", files: [{ uri: meta.image, type: "image/webp" }, { uri: meta.animation_url, type: "video/mp4" }] };
+    }
     p.M = await writer.codeIn({ connection, signer: burner }, JSON.stringify(meta), "single-" + C + ".json", 0, "json");
     saveProgress(key, p);
   }

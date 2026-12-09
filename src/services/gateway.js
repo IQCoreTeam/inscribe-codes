@@ -76,6 +76,10 @@ export function notify(sig, row, extra = {}, table = feedTable) {
 }
 
 export const imgUrl = (sig) => GATEWAYS[0] + "/img/" + sig + ".png";
+// A video row's poster frame. The same route as imgUrl without the extension:
+// Cloudflare caches the .png form for a year, and holds stale copies of video
+// rows from before the route learned to serve their poster.
+export const posterUrl = (sig) => GATEWAYS[0] + "/img/" + sig;
 // An inscribed video or audio file, streamed by byte range.
 export const mediaUrl = (sig) => GATEWAYS[0] + "/media/" + sig;
 export const metaUrl = (sig) => GATEWAYS[0] + "/token-meta/" + sig;
