@@ -3,7 +3,7 @@
 // viewer's MINT AS NFT button links here). C is a feed row or a SolTube video
 // row; a video mints with its poster as the image and the mp4 as its media.
 import { esc, shortAddr } from "../../ui/fmt.js";
-import { readRow } from "../../services/gateway.js";
+import { readRow, lockedCardUrl } from "../../services/gateway.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
 import { frame } from "./launchpad.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
@@ -26,12 +26,10 @@ function paint(root, body, C) {
     body.innerHTML = win(`<div class="cm">No inscription found for <span style="word-break:break-all;color:var(--ink2)">${esc(C)}</span>. It may still be indexing; retry in a minute, or check the tx on <a href="${esc(explorerTx(C))}" target="_blank" rel="noopener" style="color:var(--acc)">solscan</a>.</div>`);
     return;
   }
-  if (row.kind === "locked") {
-    body.innerHTML = win(`<div class="cm">This inscription is encrypted with hanLock. An NFT minted from it would carry the ciphertext, so it cannot be minted.</div>`);
-    return;
-  }
   // A row anyone can write is placed in markup: only a plain base64 image.
-  const picture = [row.body, row.poster].find((v) => /^data:image\/(webp|png|jpeg|gif);base64,[A-Za-z0-9+/]+=*$/.test(String(v)));
+  // An encrypted inscription shows (and mints with) its card.
+  const picture = row.kind === "locked" ? lockedCardUrl(C)
+    : [row.body, row.poster].find((v) => /^data:image\/(webp|png|jpeg|gif);base64,[A-Za-z0-9+/]+=*$/.test(String(v)));
   const mine = addr() && String(row.who || "").toLowerCase() === addr().toLowerCase();
   body.innerHTML = win(`
     <div class="nf-singlegrid">

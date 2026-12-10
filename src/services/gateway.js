@@ -86,3 +86,6 @@ export const metaUrl = (sig) => GATEWAYS[0] + "/token-meta/" + sig;
 // The coin's inscribed metadata JSON (description, links, attributes); null when unknown.
 export const readTokenMeta = (sig) => gwFetch("/token-meta/" + sig);
 export const renderUrl = (sig) => GATEWAYS[0] + "/render/" + sig;
+// Card picture of a hanLock-encrypted inscription (a Solana signature or an
+// EVM tx hash): the start of its ciphertext on the QUANTUM INSCRIBED template.
+export const lockedCardUrl = (tx) => "https://browser.iqlabs.dev/locked/" + tx + ".png";

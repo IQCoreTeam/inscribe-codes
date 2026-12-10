@@ -16,7 +16,7 @@ import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck, TOKEN_ACCOU
 import { ataOf, createAtaIx, transferIx, tokenBalance, mintDecimals } from "./token.js";
 import { writeFeedRow } from "./feed.js";
 import { call, collection as getCollection, curOf } from "../services/nft-backend.js";
-import { notify, imgUrl, posterUrl, mediaUrl } from "../services/gateway.js";
+import { notify, imgUrl, posterUrl, mediaUrl, lockedCardUrl } from "../services/gateway.js";
 
 // One popup funds the whole mint, so the budget is generous and the remainder
 // sweeps back: deposit + price + the program's platform fee + register-time
@@ -277,6 +277,14 @@ export async function mintSingle({ connection, wallet, burner, C, name, kind, vi
     };
     // A video NFT: the gateway serves the row's poster at the image address
     // and the mp4 at the media address, named in the fields marketplaces play.
+    // An encrypted inscription: the card of its ciphertext is the picture, and
+    // the link goes to the viewer that asks for the password.
+    if (kind === "locked") {
+      meta.image = lockedCardUrl(C);
+      meta.external_url = "https://iqlabs.dev/?menu=codein&post=" + C;
+      meta.description = "Quantum inscribed: an encrypted Solana inscription, locked with hanLock. Only its password opens it.";
+      meta.attributes.push({ trait_type: "encryption", value: "hanLock" });
+    }
     if (video) {
       meta.image = posterUrl(C);
       meta.animation_url = mediaUrl(video);

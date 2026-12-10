@@ -8,7 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
-import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, mediaUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
+import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, lockedCardUrl, mediaUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
 import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
 import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
@@ -919,17 +919,17 @@ async function loadMine(root) {
   const side = st.chain === "solana" ? st.sol : st.hood;
   if (!side.mine) {
     try {
-      // launch-registry rows are not inscriptions, and a locked row is hanLock
-      // ciphertext: a coin made from it would carry the ciphertext
+      // launch-registry rows are not inscriptions
       const rows = st.chain === "solana" ? (await readMine(walletAddr(), 30)).rows
         : (await (await import("../../chain/evm.js")).readEvmMine(walletAddr(), 30)).rows;
-      side.mine = rows.filter((r) => r.kind !== "token" && r.kind !== "locked");
+      side.mine = rows.filter((r) => r.kind !== "token");
     } catch (e) { el.textContent = "could not load your inscriptions: " + e.message; return; }
   }
   const mine = side.mine;
   if (!mine.length) { el.innerHTML = '<div style="text-align:center;padding:16px 0"><div class="big">Nothing saved yet</div><p class="sm">Upload an image first. It is saved on chain, then you come straight back here to launch it.</p></div>'; return; }
   el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-height:236px;overflow-y:auto">' + mine.map((r, i) => {
-    const picture = r.kind === "video" ? posterOf(r) : typeof r.body === "string" && r.body.startsWith("data:image/") ? r.body : null;
+    const picture = r.kind === "video" ? posterOf(r) : r.kind === "locked" ? lockedCardUrl(r.__txSignature)
+      : typeof r.body === "string" && r.body.startsWith("data:image/") ? r.body : null;
     return `<div class="tk_pickit" data-i="${i}" style="min-width:0;border:1px solid ${st.picked === r ? "var(--acc)" : "var(--line)"};cursor:pointer">
       <div style="aspect-ratio:7/4;overflow:hidden;background:var(--panel);display:grid;place-items:center">${picture ? `<img src="${picture}" alt="" style="width:100%;height:100%;object-fit:cover">` : `<span class="sm">${esc(r.kind)}</span>`}</div>
       <div style="padding:7px 9px" class="sm"><span class="chip" style="padding:1px 6px">${esc(r.kind)}</span> ${fmtWhen(r.__blockTime)}<div style="margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.kind === "video" && r.title ? r.title : shortAddr(r.__txSignature || ""))}</div></div>
@@ -1080,13 +1080,17 @@ async function launchSolana(root) {
   const connection = rpcConnect();
   const burner = await ensureSolBurner();
   const who = walletAddr();
-  const image = st.srcKind === "image" ? imgUrl(st.srcSig) : renderUrl(st.srcSig);
+  // An encrypted inscription launches with its card: the ciphertext is the art.
+  const locked = st.srcKind === "locked";
+  const image = st.srcKind === "image" ? imgUrl(st.srcSig) : locked ? lockedCardUrl(st.srcSig) : renderUrl(st.srcSig);
   // A coin made from a SolTube video links back to the video, not to the
   // poster inscription its image comes from.
   const viewLink = videoSrc() ? "https://iqlabs.dev/?menu=soltube&v=" + videoSrc().sig : "https://iqlabs.dev/?menu=codein&post=" + st.srcSig;
   const meta = {
     name: st.name, symbol: st.symbol,
-    description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + "fully on-chain: this coin's artwork and metadata are Solana inscriptions. recover them with the IQ SDK from the chain alone. original: " + viewLink,
+    description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + (locked
+      ? "quantum inscribed: this coin is an encrypted Solana inscription, locked with hanLock. only its password opens it. make your own encrypted inscription at https://iqlabs.dev/?menu=codein original: " + viewLink
+      : "fully on-chain: this coin's artwork and metadata are Solana inscriptions. recover them with the IQ SDK from the chain alone. original: " + viewLink),
     image, external_url: viewLink, website: st.xlink || viewLink, showName: true,
     attributes: [
       { trait_type: "inscription tx", value: st.srcSig },
@@ -1141,11 +1145,14 @@ async function launchHood(root) {
   const { evmSigner, evmImgUrl, evmRenderUrl, inscribeEvmBoard, notifyEvm } = await import("../../chain/evm.js");
   const { launchOnPons, stripUrls, PONS_DESC_MAX } = await import("../../chain/launch/pons.js");
   const who = walletAddr();
-  const logo = st.srcKind === "image" ? evmImgUrl(st.srcSig) : evmRenderUrl(st.srcSig);
+  const locked = st.srcKind === "locked";
+  const logo = st.srcKind === "image" ? evmImgUrl(st.srcSig) : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(st.srcSig);
   const viewLink = "https://iqlabs.dev/?menu=hoodin&post=" + st.srcSig;
   // Pons hides descriptions over 256 chars or containing any url (measured);
   // the recovery pointer rides socials.website instead.
-  const description = (stripUrls(st.desc) + " fully on-chain, reassembles via the IQ SDK").trim().slice(0, PONS_DESC_MAX);
+  const description = (stripUrls(st.desc) + (locked
+    ? " quantum inscribed: an encrypted inscription locked with hanLock. make your own on IQ Labs Hood In"
+    : " fully on-chain, reassembles via the IQ SDK")).trim().slice(0, PONS_DESC_MAX);
   try { fetch(logo, { mode: "no-cors" }); } catch (e) {}
 
   liveProgress(root, 20, "launching on pons");
