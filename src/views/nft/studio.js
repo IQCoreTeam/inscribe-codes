@@ -302,7 +302,7 @@ function checkHtml() {
       <div class="kv"><span>details</span><span>${n} json · ${withTraits} with traits <span class="mint">✓</span></span></div>
       <div class="kv"><span>collection</span><span>${st.logoBitmap ? "logo ✓" : "no logo (first item is the cover)"} · ${st.bannerBitmap ? "banner ✓" : "no banner"}</span></div>
       <div class="kv"><span>warnings</span><span class="${longNames ? "amber" : ""}">${longNames ? longNames + " names over 32 characters will be shortened" : "none"}</span></div>
-      <div class="kv"><span>upload</span><span>${n} images → Arweave in batches of 40 · ${n > 400 ? "roughly " + Math.ceil(n / 400) * 2 + " min" : "a couple of minutes"}</span></div>
+      <div class="kv"><span>storage</span><span>${n} images → Arweave, paid from your wallet before upload</span></div>
     </div>
     ${nav(true, true)}`;
 }
@@ -330,7 +330,7 @@ function settingsHtml() {
       <div class="nf-opt"><div class="fl">Allowlist phase</div><div class="cm">Mint lists arrive with the manage update. Until then every mint is public.</div></div>
       <div class="nf-opt"><div class="fl">Reveal</div><div class="cm">Instant. Each item is revealed the moment it is minted; delayed reveal is not offered here.</div></div>
     </div>
-    <div class="cm" style="margin-top:10px">Platform fee is 5% of the price, paid by the minter on top. Minters also pay their own inscription (~0.0135 SOL). Nothing up front from you except the deploy fee.</div>
+    <div class="cm" style="margin-top:10px">Minters pay the mint price, a 5% platform fee, and their inscription costs. You pay for storage and deployment.</div>
     ${st.currency ? `<div class="cm" style="margin-top:6px">Minted, listed and sold in ${esc(st.currency.symbol)} only · fixed at deploy. Minters need ${esc(st.currency.symbol)} (${esc(st.currency.issuer)}) in their wallet; the price goes straight to your wallet's ${esc(st.currency.symbol)} account.</div>` : ""}
     ${err()}
     ${nav(true, true)}`;
@@ -342,20 +342,20 @@ function deployHtml() {
   const fee = DEPLOY_FEE(n);
   const est = fee + 20_000_000;
   return `
-    <div data-tty class="nf-h">Deploy: one signature, we do the rest</div>
+    <div data-tty class="nf-h">Review storage and deployment</div>
     <div style="margin:18px 0 0;text-align:center;padding:16px 0 6px">
       <div class="nf-bignum">≈ ${(est / 1e9).toFixed(3)} <small>SOL</small></div>
-      <div class="cm" style="margin-top:10px">Estimated for ${n} items. The exact amount is computed from your files right before the signature; anything left comes back.</div>
+      <div class="cm" style="margin-top:10px">Estimated deployment for ${n} items, plus Arweave storage. Studio shows a storage budget before asking for approval.</div>
     </div>
     <details class="nf-details" style="margin-top:14px"><summary>details ▸</summary><div style="border:1px solid var(--line);margin-top:4px">
-      <div class="kv"><span>deploy fee (covers the Arweave staging + platform)</span><span>${fmtSol(fee)}</span></div>
+      <div class="kv"><span>platform deploy fee</span><span>${fmtSol(fee)}</span></div>
       <div class="kv"><span>manifest + collection.json on chain</span><span>~0.01 SOL</span></div>
       <div class="kv"><span>collection + registry rent, tx fees</span><span>~0.01 SOL <span class="cm">unused part refunded</span></span></div>
       <div class="kv"><span>to</span><span>your burner <span class="cm">(derived from your wallet, swept back after)</span></span></div>
     </div></details>
-    <div class="cm" style="margin-top:10px">Your browser compresses and uploads the images first, then asks for the one signature. When it finishes, ${esc(shortAddr(addr()))} holds the collection authority and receives the mint price.</div>
+    <div class="cm" style="margin-top:10px">Approve storage first, then approve the Solana deployment after Studio verifies your uploads. Unused storage credit stays with your Irys uploader for future uploads.</div>
     ${err()}
-    <button class="btn ns_deploy" style="margin-top:14px;padding:14px 0;font-size:16px;width:100%">Sign and pay</button>
+    <button class="btn ns_deploy" style="margin-top:14px;padding:14px 0;font-size:16px;width:100%">Review and continue</button>
     <div class="cm ns_back" style="margin-top:12px;text-align:center;cursor:pointer;text-decoration:underline">← back</div>`;
 }
 
@@ -589,8 +589,9 @@ async function parseFolder(root, files) {
 
 // deploy stages -> bar position + one log line each
 const STAGES = {
-  compress: (x) => [2 + Math.round((x.done / x.total) * 38), "compressing " + x.done + " / " + x.total, false],
-  stage: (x) => [4 + Math.round((x.done / x.total) * 38), "uploading " + x.done + " / " + x.total + " to Arweave", false],
+  "storage-quote": (x) => [2 + Math.round((x.done / x.total) * 8), "checking storage for " + x.done + " / " + x.total + " images", false],
+  "storage-funding": (x) => [12, x.shortfall ? "approve " + (x.shortfall / 1e9).toFixed(9) + " SOL in Irys storage credit…" : "reusing your Irys storage credit", true],
+  stage: (x) => [14 + Math.round((x.done / x.total) * 28), "verified " + x.done + " / " + x.total + " Arweave images", false],
   funding: () => [46, "approve the funding transfer in your wallet…", false],
   manifest: () => [52, "manifest inscribed on Solana", true],
   logo: () => [66, "logo inscribed", true],
@@ -599,6 +600,26 @@ const STAGES = {
   deploy: () => [85, "collection + registry created in one transaction", true],
   finalize: () => [95, "registry recorded, leftover sweeping back", true],
 };
+
+async function approveStorage(root, { budget, shortfall }) {
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("aria-labelledby", "ns_storage_title");
+  dialog.innerHTML = `
+    <h2 id="ns_storage_title">Approve Arweave storage</h2>
+    <p>Storage budget: ${esc(fmtSol(budget))}</p>
+    <p>${shortfall ? esc(fmtSol(shortfall)) + " in new Irys credit, plus a small Solana fee and burner reserve." : "Your existing Irys credit covers this upload."}</p>
+    <p>Uploaded images are permanent. Unused Irys credit can be used for later uploads.</p>
+    <form method="dialog">
+      <button class="btn2" value="cancel" autofocus>Cancel</button>
+      <button class="btn" value="approve">Approve storage</button>
+    </form>`;
+  root.append(dialog);
+  const result = new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true }));
+  dialog.showModal();
+  const choice = await result;
+  dialog.remove();
+  if (choice !== "approve") throw new Error("Storage approval cancelled.");
+}
 
 async function runDeploy(root) {
   if (st.deploying) return;
@@ -634,9 +655,12 @@ async function runDeploy(root) {
       banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024) : null,
     };
     const { deploy } = await import("../../chain/nft-deploy.js");
-    st.result = await deploy({ connection, wallet: session.wallet, burner, spec, items: its, onStage: live });
+    st.result = await deploy({
+      connection, wallet: session.wallet, burner, spec, items: its, onStage: live,
+      approveStorage: (quote) => approveStorage(root, quote),
+    });
   } catch (e) {
-    st.error = String((e && e.message) || e) + " · Sign and pay again resumes where it stopped.";
+    st.error = String((e && e.message) || e) + " · Review and continue to retry with saved upload references.";
     st.deploying = false;
     st.step = 5;
     return paint(root);
