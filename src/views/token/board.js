@@ -919,8 +919,11 @@ async function loadMine(root) {
   const side = st.chain === "solana" ? st.sol : st.hood;
   if (!side.mine) {
     try {
-      if (st.chain === "solana") side.mine = (await readMine(walletAddr(), 30)).rows.filter((r) => r.kind !== "token");
-      else { const { readEvmMine } = await import("../../chain/evm.js"); side.mine = (await readEvmMine(walletAddr(), 30)).rows.filter((r) => r.kind !== "token"); }
+      // launch-registry rows are not inscriptions, and a locked row is hanLock
+      // ciphertext: a coin made from it would carry the ciphertext
+      const rows = st.chain === "solana" ? (await readMine(walletAddr(), 30)).rows
+        : (await (await import("../../chain/evm.js")).readEvmMine(walletAddr(), 30)).rows;
+      side.mine = rows.filter((r) => r.kind !== "token" && r.kind !== "locked");
     } catch (e) { el.textContent = "could not load your inscriptions: " + e.message; return; }
   }
   const mine = side.mine;
