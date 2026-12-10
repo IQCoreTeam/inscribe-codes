@@ -241,6 +241,12 @@ const walletAddr = () => (st.chain === "solana" ? (st.sol.wallet ? st.sol.wallet
 const paintWalletPill = (root) => paintNavWallet(root.querySelector("#nav_wallet"), walletAddr(), st.connectWallet, st.disconnectWallet);
 
 // ── markets ─────────────────────────────────────────────────────────────────
+// A coin's picture is its source inscription. /img serves it when that is an
+// image; when it is not, the picture falls through to the QUANTUM INSCRIBED
+// card (an encrypted inscription), then to the gateway's text render.
+const fallbacks = (c) => (c.imgAlt
+  ? `data-alt="${esc(c.imgAlt.join(" "))}" onerror="const a=this.dataset.alt.split(' ');const n=a.shift();this.dataset.alt=a.join(' ');if(n)this.src=n;else this.onerror=null"`
+  : "");
 let latestLoad = 0;
 async function loadCoins(root) {
   const load = ++latestLoad;
@@ -254,13 +260,13 @@ async function loadCoins(root) {
       for await (const page of readTokenPages()) {
         if (!current()) return;
         coins = page;
-        for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = renderUrl(c.src); }
+        for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), renderUrl(c.src)]; }
         if (!cards.querySelector(".tkcard")) { st.coins = coins; paintCards(root, true); }
       }
     } else {
       const { readEvmTokens, evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
       coins = await readEvmTokens(30);
-      for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = evmRenderUrl(c.src); }
+      for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), evmRenderUrl(c.src)]; }
     }
   } catch {
     if (!current()) return;
@@ -300,7 +306,7 @@ function paintCards(root, pricingPending = false) {
     const hasPrice = hasMarketPrice(p);
     return `<div class="flick tkcard" data-mint="${esc(c.mint)}" style="border:1px solid ${live ? "var(--acc)" : "var(--line)"};background:var(--panel);cursor:pointer">
       <div style="aspect-ratio:1;overflow:hidden;background:var(--panel);position:relative">
-        ${(p.icon || c.img) ? `<img src="${esc(p.icon || c.img)}" alt="" loading="lazy" ${c.imgAlt ? `onerror="this.onerror=null;this.src='${esc(c.imgAlt)}'"` : ""} style="width:100%;height:100%;object-fit:contain;image-rendering:pixelated">` : `<div class="hero" style="display:grid;place-items:center;height:100%;font-size:28px;color:var(--mut)">$${esc((c.symbol || "?").slice(0, 6))}</div>`}
+        ${(p.icon || c.img) ? `<img src="${esc(p.icon || c.img)}" alt="" loading="lazy" ${fallbacks(c)} style="width:100%;height:100%;object-fit:contain;image-rendering:pixelated">` : `<div class="hero" style="display:grid;place-items:center;height:100%;font-size:28px;color:var(--mut)">$${esc((c.symbol || "?").slice(0, 6))}</div>`}
         ${p.chg24 != null ? `<span class="chip live" style="position:absolute;left:6px;top:6px;background:rgba(0,0,0,.85);color:${p.chg24 >= 0 ? "var(--acc)" : "var(--bad)"}">${fmtPct(p.chg24)}</span>` : ""}
       </div>
       <div style="padding:9px 10px 10px">
@@ -354,7 +360,7 @@ function infoHtml(c, p, chain, info) {
   const stat = (k, v, color) => `<div class="tk_stat"><span class="lab">${k}</span><span${color ? ` style="color:${color}"` : ""}>${v}</span></div>`;
   const head = `
     <div class="tk_infohead">
-      <div class="tk_infoimg">${img ? `<img src="${esc(img)}" alt="" ${c.imgAlt ? `onerror="this.onerror=null;this.src='${esc(c.imgAlt)}'"` : ""}>` : `<div class="hero" style="display:grid;place-items:center;height:100%;font-size:20px;color:var(--mut)">$${esc((c.symbol || "?").slice(0, 6))}</div>`}</div>
+      <div class="tk_infoimg">${img ? `<img src="${esc(img)}" alt="" ${fallbacks(c)}>` : `<div class="hero" style="display:grid;place-items:center;height:100%;font-size:20px;color:var(--mut)">$${esc((c.symbol || "?").slice(0, 6))}</div>`}</div>
       <div style="min-width:0">
         <div style="font:400 22px/1.1 'Jersey 15',monospace;color:var(--ink);word-break:break-word">${esc(c.name || "")}</div>
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px"><span class="chip">$${esc(c.symbol || "?")}</span><span class="chip">${esc(chain.label)}</span><span class="chip ${hasPrice ? "live" : "soon"}">${hasPrice ? "LIVE" : "NO PRICE DATA"}</span></div>
