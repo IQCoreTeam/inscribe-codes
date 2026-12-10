@@ -12,12 +12,13 @@ import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, render
 import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
 import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
-import { session } from "../nft/session.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 import { estimateCost } from "../../chain/burner.js";
 import { videoCost } from "../../chain/feed.js";
 import { keep, kept, drop } from "../../ui/kept.js";
 import { nav, paintWalletPill as paintNavWallet } from "../../ui/nav.js";
+import * as sol from "../../chain/wallets.js";
+import { chooseWallet } from "../../ui/wallet-picker.js";
 
 const hasMarketPrice = (row) => Number.isFinite(Number(row.priceUsd)) && Number(row.priceUsd) > 0;
 
@@ -33,8 +34,8 @@ const IQ_FEE_SOL = 0.069, NETWORK_SOL = 0.003; // the launch fee, and what the c
 
 const st = {
   chain: "solana",
-  sol: { wallet: null, burner: null, mine: null },
-  hood: { address: null, mine: null },
+  sol: { mine: null },
+  hood: { mine: null },
   open: false, tab: "text", phase: "menu",
   text: "", staged: null, picked: null,
   staging: null, // the file being read and compressed right now: { tab, name }
@@ -219,26 +220,57 @@ function switchChain(root, chain) {
 }
 
 // ── wallets (per chain) ─────────────────────────────────────────────────────
-async function wireWallet(root) {
-  const sol = await import("../../chain/wallets.js");
+let evm;
+function wireWallet(root) {
+  const slot = root.querySelector("#nav_wallet");
+  const repaint = (chain) => {
+    if (!slot.isConnected || st.chain !== chain) return;
+    paintWalletPill(root);
+    paintModal(root);
+  };
+  const changed = (chain) => {
+    st[chain === "solana" ? "sol" : "hood"].mine = null;
+    if (!slot.isConnected || st.chain !== chain) return;
+    st.short = null;
+    st.wouldFail = null;
+    st.metaDone = null;
+    if (st.picked || st.phase === "form") {
+      st.picked = null;
+      st.srcSig = null;
+      st.phase = "menu";
+    }
+    repaint(chain);
+  };
   st.connectWallet = async () => {
-    if (st.chain === "solana") st.sol.wallet = await sol.connect();
-    else { const { connectEvm } = await import("../../chain/evm.js"); st.hood.address = await connectEvm(); }
-    paintWalletPill(root); paintModal(root);
+    const chain = st.chain;
+    const evm = chain === "hood" ? await loadEvm() : null;
+    if (!slot.isConnected || chain !== st.chain) return;
+    const options = evm
+      ? { list: evm.evmWallets, connect: (walletId) => evm.connectEvm({ walletId }),
+          activeId: evm.evmWalletId(), subscribe: evm.onEvmWalletsChanged }
+      : { list: sol.wallets, connect: sol.connect, activeId: sol.current()?.id, subscribe: sol.onWalletsChanged };
+    if (await chooseWallet(options)) changed(chain);
   };
   st.disconnectWallet = async () => {
-    if (st.chain === "solana") { await sol.disconnect(); st.sol.wallet = null; st.sol.burner = null; st.sol.mine = null; }
-    else { const { disconnectEvm } = await import("../../chain/evm.js"); disconnectEvm(); st.hood.address = null; st.hood.mine = null; }
-    paintWalletPill(root); paintModal(root);
+    const chain = st.chain;
+    if (chain === "solana") await sol.disconnect();
+    else (await loadEvm()).disconnectEvm();
+    changed(chain);
   };
   paintWalletPill(root);
-  sol.restore().then((w) => { if (w) { st.sol.wallet = w; paintWalletPill(root); paintModal(root); } });
-  import("../../chain/evm.js").then(({ connectEvm }) => connectEvm({ silent: true }).then((a) => { if (a) { st.hood.address = a; paintWalletPill(root); } }).catch(() => {}));
+  sol.restore().then((wallet) => { if (wallet) repaint("solana"); });
+  loadEvm().then((api) => api.connectEvm({ silent: true })).then((address) => {
+    if (address) repaint("hood");
+  }).catch(() => {});
 }
 
-const walletAddr = () => (st.chain === "solana" ? (st.sol.wallet ? st.sol.wallet.publicKey.toBase58() : null) : st.hood.address);
-
-const paintWalletPill = (root) => paintNavWallet(root.querySelector("#nav_wallet"), walletAddr(), st.connectWallet, st.disconnectWallet);
+const loadEvm = async () => (evm ||= await import("../../chain/evm.js"));
+const walletAddr = () => st.chain === "solana" ? sol.current()?.publicKey.toBase58() : evm?.evmAddress();
+const paintWalletPill = (root) => paintNavWallet(root.querySelector("#nav_wallet"), walletAddr(), {
+  connect: st.connectWallet,
+  disconnect: st.disconnectWallet,
+  blocked: () => st.open && (st.phase === "inscribing" || st.phase === "launching" || st.checking),
+});
 
 // ── markets ─────────────────────────────────────────────────────────────────
 let latestLoad = 0;
@@ -780,11 +812,10 @@ function readForm(modal) {
 async function getPairToken(root) {
   const u = picked();
   const { openSwap } = await import("../nft/swap.js");
-  session.wallet = st.sol.wallet;
   const lacking = st.short ? st.short.need - st.short.have : Number(st.buy) || 0;
   openSwap({
     host: root.querySelector("#tk_swap"), cur: u, want: Math.ceil(lacking * 10 ** u.decimals), purpose: "launch",
-    onClose: (got) => { if (got) st.short = null; if (st.open && st.phase === "form") paintModal(root); },
+    onClose: (got) => { if (got) st.short = null; paintWalletPill(root); if (st.open && st.phase === "form") paintModal(root); },
   });
 }
 
@@ -889,9 +920,11 @@ async function discardVideo(root) {
   await drop("video").catch(() => {});
   paintModal(root);
   if (!mine) return;
+  const active = sol.current();
+  if (!active) return;
   try {
     const { sweep } = await import("../../chain/burner.js");
-    await sweep(rpcConnect(), await ensureSolBurner(), st.sol.wallet.publicKey);
+    await sweep(rpcConnect(), await sol.ensureBurner(), active.publicKey);
   } catch (e) { console.warn("[video] nothing swept back:", e && e.message); }
 }
 
@@ -916,16 +949,18 @@ async function loadMine(root) {
   const modal = root.querySelector("#tk_modal");
   const el = modal && modal.querySelector("#tk_minelist");
   if (!el) return;
-  const side = st.chain === "solana" ? st.sol : st.hood;
-  if (!side.mine) {
+  const chain = st.chain, address = walletAddr(), side = chain === "solana" ? st.sol : st.hood;
+  if (!address) return;
+  if (side.mine?.address !== address) {
     try {
+      const feed = chain === "solana" ? readMine : (await loadEvm()).readEvmMine;
+      const { rows } = await feed(address, 30);
+      if (!el.isConnected || chain !== st.chain || address !== walletAddr()) return;
       // launch-registry rows are not inscriptions
-      const rows = st.chain === "solana" ? (await readMine(walletAddr(), 30)).rows
-        : (await (await import("../../chain/evm.js")).readEvmMine(walletAddr(), 30)).rows;
-      side.mine = rows.filter((r) => r.kind !== "token");
+      side.mine = { address, rows: rows.filter((r) => r.kind !== "token") };
     } catch (e) { el.textContent = "could not load your inscriptions: " + e.message; return; }
   }
-  const mine = side.mine;
+  const mine = side.mine.rows;
   if (!mine.length) { el.innerHTML = '<div style="text-align:center;padding:16px 0"><div class="big">Nothing saved yet</div><p class="sm">Upload an image first. It is saved on chain, then you come straight back here to launch it.</p></div>'; return; }
   el.innerHTML = '<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-height:236px;overflow-y:auto">' + mine.map((r, i) => {
     const picture = r.kind === "video" ? posterOf(r) : r.kind === "locked" ? lockedCardUrl(r.__txSignature)
@@ -975,7 +1010,7 @@ async function startInscribe(root) {
     if (st.chain === "solana") {
       liveProgress(root, 4, "deriving your burner key (one signature)");
       const connection = rpcConnect();
-      const burner = await ensureSolBurner();
+      const burner = await sol.ensureBurner();
       const { inscribeRow, uploadVideo } = await import("../../chain/feed.js");
       if (st.tab === "video") {
         // The video goes on SolTube first. From there it is a launch from a
@@ -987,7 +1022,7 @@ async function startInscribe(root) {
         const remember = () => keep("video", { ...job, who }).then(() => { st.kept = { ...job, who }; }, () => {});
         await remember();
         const up = await uploadVideo({
-          connection, wallet: st.sol.wallet, burner, video: job, onUploaded: remember,
+          connection, wallet: sol.current(), burner, video: job, onUploaded: remember,
           onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
         });
         notify(up.sig, up.row, {}, soltubeTable);
@@ -1000,7 +1035,7 @@ async function startInscribe(root) {
       [kind, body] = staged();
       liveProgress(root, 10, videoSrc() ? "writing the coin's image" : "funding + writing to chain");
       ({ sig } = await inscribeRow({
-        connection, wallet: st.sol.wallet, burner, kind, body, speed: "light",
+        connection, wallet: sol.current(), burner, kind, body, speed: "light",
         onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.85)),
         onRetry: () => liveProgress(root, st.progress, "paused, retrying (funds are safe in your burner)"),
       }));
@@ -1023,13 +1058,6 @@ async function startInscribe(root) {
     st.error = String((e && e.message) || e);
   }
   paintModal(root);
-}
-
-async function ensureSolBurner() {
-  if (st.sol.burner) return st.sol.burner;
-  const { deriveBurner } = await import("../../chain/burner.js");
-  st.sol.burner = await deriveBurner((m) => st.sol.wallet.signMessage(m));
-  return st.sol.burner;
 }
 
 async function startLaunch(root) {
@@ -1057,14 +1085,15 @@ async function checkLaunch(root) {
   paintModal(root);
   try {
     const connection = rpcConnect();
+    const active = sol.current();
     if (u && need) {
       const { tokenBalance } = await import("../../chain/token.js");
       const { PublicKey } = await import("@solana/web3.js");
-      const have = (await tokenBalance(connection, st.sol.wallet.publicKey, new PublicKey(u.mint))) / 10 ** u.decimals;
+      const have = (await tokenBalance(connection, active.publicKey, new PublicKey(u.mint))) / 10 ** u.decimals;
       if (have < need) { st.short = { need, have }; getPairToken(root); return false; }
     }
     const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
-    await launchOnPump({ connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol, uri: metaUrl("1".repeat(88)), pair: st.pair, buy: st.buy || "0", checkOnly: true });
+    await launchOnPump({ connection, wallet: active, name: st.name, symbol: st.symbol, uri: metaUrl("1".repeat(88)), pair: st.pair, buy: st.buy || "0", checkOnly: true });
     return true;
   } catch (e) {
     if (e && e.wouldFail) st.wouldFail = e.wouldFail;
@@ -1078,7 +1107,7 @@ async function checkLaunch(root) {
 
 async function launchSolana(root) {
   const connection = rpcConnect();
-  const burner = await ensureSolBurner();
+  const burner = await sol.ensureBurner();
   const who = walletAddr();
   // An encrypted inscription launches with its card: the ciphertext is the art.
   const locked = st.srcKind === "locked";
@@ -1120,14 +1149,14 @@ async function launchSolana(root) {
   // A launch that stopped after this step is tried again with the metadata
   // already on chain, as long as the form still says the same thing.
   const json = JSON.stringify(meta);
-  if (!st.metaDone || st.metaDone.json !== json) st.metaDone = { json, sig: (await inscribeMeta({ connection, wallet: st.sol.wallet, burner, json })).sig };
+  if (!st.metaDone || st.metaDone.json !== json) st.metaDone = { json, sig: (await inscribeMeta({ connection, wallet: sol.current(), burner, json })).sig };
   const metaSig = st.metaDone.sig;
   try { fetch(metaUrl(metaSig), { mode: "no-cors" }); } catch (e) {}
 
   liveProgress(root, 35, "creating the coin on pump.fun");
   const { launchOnPump } = await import("../../chain/launch/pumpfun.js");
   st.result = await launchOnPump({
-    connection, wallet: st.sol.wallet, name: st.name, symbol: st.symbol,
+    connection, wallet: sol.current(), name: st.name, symbol: st.symbol,
     uri: metaUrl(metaSig), pair: st.pair, buy: st.buy || "0",
     onStep: (label) => liveProgress(root, Math.min(90, st.progress + 18), label),
   });
@@ -1136,7 +1165,7 @@ async function launchSolana(root) {
   // The coin exists either way; a registry miss is reported, not fatal.
   try {
     const body = JSON.stringify({ mint: st.result.mint, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, ...(st.pair ? { pair: st.pair } : {}) });
-    const { sig } = await inscribeRow({ connection, wallet: st.sol.wallet, burner, kind: "token", body, speed: "light" });
+    const { sig } = await inscribeRow({ connection, wallet: sol.current(), burner, kind: "token", body, speed: "light" });
     notify(sig, { kind: "token", body, who });
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
 }
