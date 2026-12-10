@@ -5,4 +5,4 @@ import { esc } from "./fmt.js";
 import { apiBase } from "../services/nft-backend.js";
 
 export const tickerChip = (u, side = "dn") =>
-  `<span class="cur ${side} t-${esc(u.symbol)}${u.icon ? " ic" : ""}"${u.icon ? ` style="--ic:url('${esc(apiBase() + u.icon)}')"` : ""}>${esc(u.symbol)}${u.issuer ? `<i>${esc(u.issuer)}</i>` : ""}</span>`;
+  `<span class="cur ${side} t-${esc(u.symbol)}${u.icon ? " ic" : ""}"${u.icon ? ` style="--ic:url('${esc(/^https?:\/\//i.test(u.icon) ? u.icon : apiBase() + u.icon)}')"` : ""}>${esc(u.symbol)}${u.issuer ? `<i>${esc(u.issuer)}</i>` : ""}</span>`;
