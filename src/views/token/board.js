@@ -8,7 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
 import { toAscii } from "../../ui/ascii.js";
-import { readTokenPages, readMine, readRow, soltubeTable, notify, imgUrl, renderUrl, lockedCardUrl, mediaUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
+import { readTokens, readMine, readRow, soltubeTable, tokensTable, notify, imgUrl, renderUrl, lockedCardUrl, mediaUrl, metaUrl, readTokenMeta } from "../../services/gateway.js";
 import { marketRows, tradeUrl, tradeLabel, usdPrice } from "../../services/markets.js";
 import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
@@ -257,25 +257,17 @@ async function loadCoins(root) {
   let coins = [];
   try {
     if (chain === "solana") {
-      for await (const page of readTokenPages()) {
-        if (!current()) return;
-        coins = page;
-        for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), renderUrl(c.src)]; }
-        if (!cards.querySelector(".tkcard")) { st.coins = coins; paintCards(root, true); }
-      }
+      coins = await readTokens();
+      for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), renderUrl(c.src)]; }
     } else {
       const { readEvmTokens, evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
-      coins = await readEvmTokens(30);
+      coins = await readEvmTokens();
       for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), evmRenderUrl(c.src)]; }
     }
   } catch {
     if (!current()) return;
-    if (!coins.length) {
-      if (!cards.querySelector(".tkcard")) cards.textContent = "Could not load launches. Retrying shortly.";
-      return;
-    }
-    // Keep the pages already decoded if a later gateway page fails.
-
+    if (!cards.querySelector(".tkcard")) cards.textContent = "Could not load launches. Retrying shortly.";
+    return;
   }
   if (!current()) return;
   st.coins = coins;
@@ -1085,7 +1077,6 @@ async function checkLaunch(root) {
 async function launchSolana(root) {
   const connection = rpcConnect();
   const burner = await ensureSolBurner();
-  const who = walletAddr();
   // An encrypted inscription launches with its card: the ciphertext is the art.
   const locked = st.srcKind === "locked";
   const image = st.srcKind === "image" ? imgUrl(st.srcSig) : locked ? lockedCardUrl(st.srcSig) : renderUrl(st.srcSig);
@@ -1105,7 +1096,7 @@ async function launchSolana(root) {
       { trait_type: "rewards", value: "token holders" },
       ...(picked() ? [{ trait_type: "trading pair", value: picked().symbol }, { trait_type: "pair mint", value: st.pair }] : []),
       { trait_type: "storage", value: "fully on-chain (solana code-in)" },
-      { trait_type: "feed", value: "iq6900-codein-feed-v1 / global-feed" },
+      { trait_type: "registry", value: "iq6900-codein-feed-v1 / tokens" },
     ],
     properties: { category: "image", files: [{ uri: image, type: "image/png" }] },
   };
@@ -1122,7 +1113,7 @@ async function launchSolana(root) {
   try { fetch(image, { mode: "no-cors" }); } catch (e) {}
 
   liveProgress(root, 10, "inscribing the coin metadata");
-  const { inscribeMeta, inscribeRow } = await import("../../chain/feed.js");
+  const { inscribeMeta, recordLaunch } = await import("../../chain/feed.js");
   // A launch that stopped after this step is tried again with the metadata
   // already on chain, as long as the form still says the same thing.
   const json = JSON.stringify(meta);
@@ -1138,17 +1129,17 @@ async function launchSolana(root) {
     onStep: (label) => liveProgress(root, Math.min(90, st.progress + 18), label),
   });
 
-  liveProgress(root, 95, "recording the launch on the feed");
+  liveProgress(root, 95, "recording the launch in the registry");
   // The coin exists either way; a registry miss is reported, not fatal.
   try {
-    const body = JSON.stringify({ mint: st.result.mint, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, ...(st.pair ? { pair: st.pair } : {}) });
-    const { sig } = await inscribeRow({ connection, wallet: st.sol.wallet, burner, kind: "token", body, speed: "light" });
-    notify(sig, { kind: "token", body, who });
+    const { sig, row } = await recordLaunch({ connection, wallet: st.sol.wallet, burner,
+      token: { mint: st.result.mint, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, ...(st.pair ? { pair: st.pair } : {}), at: Math.floor(Date.now() / 1000) } });
+    notify(sig, row, {}, tokensTable);
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
 }
 
 async function launchHood(root) {
-  const { evmSigner, evmImgUrl, evmRenderUrl, inscribeEvmBoard, notifyEvm } = await import("../../chain/evm.js");
+  const { evmSigner, evmImgUrl, evmRenderUrl, recordEvmLaunch, notifyEvm, TOKENS_TABLE } = await import("../../chain/evm.js");
   const { launchOnPons, stripUrls, PONS_DESC_MAX } = await import("../../chain/launch/pons.js");
   const who = walletAddr();
   const locked = st.srcKind === "locked";
@@ -1169,10 +1160,9 @@ async function launchHood(root) {
   });
   st.result = { mint: out.token, sig: out.txHash };
 
-  liveProgress(root, 92, "recording the launch on the feed");
+  liveProgress(root, 92, "recording the launch in the registry");
   try {
-    const body = JSON.stringify({ mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig });
-    const { sig } = await inscribeEvmBoard({ kind: "token", body, who });
-    void notifyEvm(sig, { kind: "token", body, who });
+    const { sig, row } = await recordEvmLaunch({ who, token: { mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig, at: Math.floor(Date.now() / 1000) } });
+    void notifyEvm(sig, row, TOKENS_TABLE);
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
 }

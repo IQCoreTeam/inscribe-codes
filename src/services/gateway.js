@@ -1,10 +1,11 @@
 // iq-gateway client (cache layer over the chain; anyone can run one, data
 // survives it). Reads come from here so the site never hammers public RPC.
-import { feedTablePda, soltubeTablePda } from "../chain/feed.js";
+import { feedTablePda, soltubeTablePda, tokensTablePda } from "../chain/feed.js";
 
 const GATEWAYS = ["https://gateway.iqlabs.dev"];
 const feedTable = feedTablePda.toBase58();
 export const soltubeTable = soltubeTablePda.toBase58();
+export const tokensTable = tokensTablePda.toBase58();
 
 async function gwFetch(path) {
   let lastErr;
@@ -39,23 +40,16 @@ export async function readMine(pubkey, limit = 24) {
   return { rows: normalize(data && data.rows).map((r) => (r && !r.kind && r.src ? { ...r, kind: "video" } : r)).filter((r) => r && r.kind) };
 }
 
-// Launched coins: kind=token rows are the launch registry, but they sit at
-// whatever depth the board's chatter pushed them to, so walk the cursor until
-// enough are found. Yield the launches found so far as each page adds coins.
-export async function* readTokenPages(want = 30, maxPages = 8) {
+// Launched coins, newest first: the tokens table holds one small row per launch.
+export async function readTokens() {
   const tokens = [];
-  let before = null;
-  for (let page = 0; page < maxPages && tokens.length < want; page++) {
-    const { rows, nextCursor } = await readBoard(60, before);
-    const previousLength = tokens.length;
-    for (const r of rows) {
-      if (!r || r.kind !== "token") continue;
-      try { const t = JSON.parse(r.body); if (t.mint && !tokens.some((x) => x.mint === t.mint)) tokens.push(t); } catch (e) {}
-    }
-    if (tokens.length > previousLength) yield tokens.slice();
-    if (!nextCursor) break;
-    before = nextCursor;
-  }
+  let before = "";
+  do {
+    const data = await gwFetch("/table/" + tokensTable + "/rows?limit=100" + before);
+    tokens.push(...normalize(data && data.rows).filter((t) => t && t.mint && !tokens.some((x) => x.mint === t.mint)));
+    before = data && data.nextCursor ? "&before=" + encodeURIComponent(data.nextCursor) : "";
+  } while (before);
+  return tokens;
 }
 
 // One decoded row by its tx signature: a feed row, or a row of `table`.

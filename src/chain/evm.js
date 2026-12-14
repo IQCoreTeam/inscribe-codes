@@ -11,6 +11,8 @@ import * as sdk from "@iqlabs-official/ethereum-sdk";
 
 export const DB_ROOT_ID = "iq6900-codein-feed-v1";
 export const TABLE = "global-feed";
+// The launch registry, a sibling table: { mint, name, symbol, src, at, who }.
+export const TOKENS_TABLE = "tokens";
 const CHAIN_ID = "0x1237"; // 4663
 const DEFAULT_RPC = "https://rpc.mainnet.chain.robinhood.com";
 export const EXPLORER_TX = "https://robinhoodchain.blockscout.com/tx/";
@@ -211,14 +213,14 @@ export async function inscribeEvm({ kind, body, who, onProgress, onStatus }) {
   }
 }
 
-// Board-only write via the user's wallet: a tiny inline row (the token launch
-// registry). Small enough that its calldata never trips the wallet warning, so
-// no burner and no inventory finalize.
-export async function inscribeEvmBoard({ kind, body, who }) {
+// Record a launched coin in the registry via the user's wallet: a tiny inline
+// row, small enough that its calldata never trips the wallet warning, so no
+// burner and no inventory finalize. `token` is the row without `who`.
+export async function recordEvmLaunch({ token, who }) {
   const session = await writeSession(who);
-  const row = JSON.stringify({ kind, body, who });
-  const hash = await sdk.writer.writeRow(session.signer, DB_ROOT_ID, TABLE, row);
-  return { sig: hash };
+  const row = { ...token, who };
+  const hash = await sdk.writer.writeRow(session.signer, DB_ROOT_ID, TOKENS_TABLE, JSON.stringify(row));
+  return { sig: hash, row };
 }
 
 // ── reads (gateway; rows come back with __txHash, mirror to __txSignature) ──
@@ -233,8 +235,8 @@ async function gwJson(path) {
   return res.json();
 }
 
-export async function readEvmBoard(limit = 24, before) {
-  const data = await gwJson("/table/" + DB_ROOT_ID + "/" + TABLE + "/rows?" + NET + "&limit=" + limit + (before ? "&before=" + before : ""));
+export async function readEvmBoard(limit = 24, before, table = TABLE) {
+  const data = await gwJson("/table/" + DB_ROOT_ID + "/" + table + "/rows?" + NET + "&limit=" + limit + (before ? "&before=" + before : ""));
   return { rows: normRows(data && data.rows), nextCursor: (data && data.nextCursor) || null };
 }
 
@@ -252,18 +254,15 @@ export async function readEvmMine(addr, limit = 24) {
   return { rows: out.slice(0, limit) };
 }
 
-export async function readEvmTokens(want = 30, maxPages = 8) {
+// Launched coins, newest first.
+export async function readEvmTokens() {
   const tokens = [];
   let before = null;
-  for (let page = 0; page < maxPages && tokens.length < want; page++) {
-    const { rows, nextCursor } = await readEvmBoard(60, before);
-    for (const r of rows) {
-      if (!r || r.kind !== "token") continue;
-      try { const t = JSON.parse(r.body); if (t.mint && !tokens.some((x) => x.mint === t.mint)) tokens.push(t); } catch (e) {}
-    }
-    if (!nextCursor) break;
-    before = nextCursor;
-  }
+  do {
+    const page = await readEvmBoard(100, before, TOKENS_TABLE);
+    tokens.push(...page.rows.filter((t) => t && t.mint && !tokens.some((x) => x.mint === t.mint)));
+    before = page.nextCursor;
+  } while (before);
   return tokens;
 }
 
@@ -273,11 +272,11 @@ export const evmRenderUrl = (hash) => GATEWAY + "/render/" + hash + "?" + NET;
 // Warm the durable index after a landed write. Not just a cache hint on
 // robinhood: without it the first read cold-walks the chain and a fresh post is
 // invisible for minutes. The warm cold-walks too, so the timeout outlasts it.
-export async function notifyEvm(hash, row) {
+export async function notifyEvm(hash, row, table = TABLE) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 30000);
   try {
-    const res = await fetch(GATEWAY + "/table/" + DB_ROOT_ID + "/" + TABLE + "/notify?" + NET, {
+    const res = await fetch(GATEWAY + "/table/" + DB_ROOT_ID + "/" + table + "/notify?" + NET, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ txSignature: hash, txHash: hash, row }), signal: ctrl.signal,
     });

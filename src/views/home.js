@@ -4,7 +4,7 @@
 import { type, typeLabels } from "../ui/tty.js";
 import { esc, fmtSol, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../ui/fmt.js";
 import * as nft from "../services/nft-backend.js";
-import { readBoard, readTokenPages } from "../services/gateway.js";
+import { readBoard, readTokens } from "../services/gateway.js";
 import { marketRows } from "../services/markets.js";
 
 const HERO = "*inscribe.codes is an inscription-first launchpad. Every NFT and every token here starts as an inscription: the file itself written to the chain. No IPFS, no server, no takedown.";
@@ -89,8 +89,9 @@ export async function mount(root) {
   // Three independent loads; each section fills as its data lands.
   loadCollections(root).catch(() => fail(root, "#h_topnft"));
   const home = root.firstElementChild;
-  loadTokens(home).catch(() => { if (home.isConnected && !home.querySelector("#h_toptok a")) fail(home, "#h_toptok"); });
-  loadRecent(root).catch(() => { root.querySelector("#h_recent").innerHTML = '<span class="sm">feed unavailable</span>'; });
+  const launches = readTokens();
+  loadTokens(home, launches).catch(() => { if (home.isConnected && !home.querySelector("#h_toptok a")) fail(home, "#h_toptok"); });
+  loadRecent(root, launches).catch(() => { root.querySelector("#h_recent").innerHTML = '<span class="sm">feed unavailable</span>'; });
 }
 
 const fail = (root, sel) => { root.querySelector(sel).innerHTML = '<span class="sm">unavailable right now</span>'; };
@@ -130,18 +131,14 @@ async function loadCollections(root) {
   paintStat(root);
 }
 
-async function loadTokens(root) {
-  let tokens = [];
-  for await (const page of readTokenPages()) {
-    if (!root.isConnected) return;
-    tokens = page;
-    if (!root.querySelector("#h_toptok a")) paintTopTokens(root, tokens.slice(0, 3), []);
-  }
+async function loadTokens(root, launches) {
+  const tokens = await launches;
   if (!root.isConnected) return;
+  paintTopTokens(root, tokens.slice(0, 3), []);
   root.querySelector("#h_toklive").textContent = tokens.length + " LAUNCHED";
   statLine.tokens = tokens.length;
   paintStat(root);
-  if (!tokens.length) { root.querySelector("#h_toptok").textContent = "No launches found in the recent feed."; return; }
+  if (!tokens.length) { root.querySelector("#h_toptok").textContent = "No launches yet."; return; }
   const priced = await marketRows("solana", tokens.map(t => t.mint));
   if (!root.isConnected) return;
   const top = priced.filter(r => Number(r.mcap) > 0).sort((a, b) => b.mcap - a.mcap).slice(0, 3);
@@ -166,18 +163,13 @@ function paintTopTokens(root, tokens, ranked) {
   }
 }
 
-async function loadRecent(root) {
-  const rows = (await readBoard(20)).rows;
-  const items = [];
-  for (const r of rows.slice(0, 20)) {
-    if (!r || !r.kind) continue;
-    if (r.kind === "token") {
-      try { items.push({ when: r.__blockTime, kind: "Token", title: "$" + JSON.parse(r.body).symbol + " launched", href: "?view=token" }); } catch (e) {}
-    } else {
-      items.push({ when: r.__blockTime, kind: "Inscription", title: r.kind + " · " + shortAddr(r.__txSignature || ""), href: "?view=token" });
-    }
-    if (items.length >= 6) break;
-  }
+async function loadRecent(root, launches) {
+  // Launches come from the registry; the feed's old launch rows are skipped.
+  const items = [
+    ...(await launches).map((t) => ({ when: t.at, kind: "Token", title: "$" + t.symbol + " launched", href: "?view=token" })),
+    ...(await readBoard(20)).rows.filter((r) => r && r.kind && r.kind !== "token")
+      .map((r) => ({ when: r.__blockTime, kind: "Inscription", title: r.kind + " · " + shortAddr(r.__txSignature || ""), href: "?view=token" })),
+  ].sort((a, b) => b.when - a.when).slice(0, 6);
   const el = root.querySelector("#h_recent");
   el.innerHTML = items.map((it) =>
     `<a href="${it.href}" style="text-decoration:none"><span class="sm">${fmtWhen(it.when)} / ${esc(it.kind)}</span> &nbsp;<span style="text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:2px">${esc(it.title)}</span></a>`,

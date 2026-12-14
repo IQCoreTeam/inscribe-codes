@@ -1,6 +1,6 @@
-// The global feed's on-chain identity and the funded write flow into it.
-// The feed is shared with iqlabs.dev (same db_root/table), so a launch recorded
-// here lists on the board there and vice versa. Rows: { kind, body, who }.
+// The on-chain identity of the tables this site writes and the funded write
+// flow into them. The feed is shared with iqlabs.dev (same db_root/table), so
+// an inscription made here lists on the board there. Rows: { kind, body, who }.
 import { contract, writer, utils } from "@iqlabs-official/solana-sdk";
 import { estimateCost, getAccountRent, topUp, sweep } from "./burner.js";
 
@@ -17,6 +17,12 @@ export const feedTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSee
 const soltubeSeed = utils.toSeedBytes("soltube");
 export const soltubeTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), soltubeSeed, programId);
 
+// The launch registry: one small row per launched coin, in its own table so
+// listing coins never carries the feed's images. Rows:
+// { mint, name, symbol, src, meta, pair, at, who }; at is seconds.
+const tokensSeed = utils.toSeedBytes("tokens");
+export const tokensTablePda = contract.getTablePda(contract.getDbRootPda(dbRootSeed, programId), tokensSeed, programId);
+
 // Write one feed row, funding-free: the burner must already hold enough.
 // Referencing the owner's inventory PDA makes the same tx index under both the
 // board (feed table) and the owner wallet's inventory (CLAUDE.md exception).
@@ -25,10 +31,9 @@ export function writeFeedRow({ connection, burner, row, owner, speed, onProgress
   return writer.writeRow(connection, burner, dbRootSeed, feedSeed, row, false, [userInvPda], { speed, onProgress });
 }
 
-// The full funded lifecycle for one board row: estimate, top up from the
-// user's wallet (one signature), write with one in-place retry, sweep leftover.
-export async function inscribeRow({ connection, wallet, burner, kind, body, speed, onProgress, onRetry }) {
-  const row = JSON.stringify({ kind, body, who: wallet.publicKey.toBase58() });
+// The funded lifecycle of one row: estimate, top up from the user's wallet
+// (one signature), `write` with one in-place retry, sweep leftover.
+async function fundedWrite({ connection, wallet, burner, row, write, onRetry }) {
   const bytes = new TextEncoder().encode(row).length;
   const { total } = estimateCost(bytes, { accountRent: await getAccountRent(connection, burner.publicKey) });
   await topUp(connection, wallet, burner.publicKey, total);
@@ -36,7 +41,7 @@ export async function inscribeRow({ connection, wallet, burner, kind, body, spee
   let sig;
   for (let attempt = 1; ; attempt++) {
     try {
-      sig = await writeFeedRow({ connection, burner, row, owner: wallet.publicKey, speed, onProgress });
+      sig = await write();
       break;
     } catch (e) {
       // One in-place retry: the burner keeps the funds, the SDK already
@@ -50,6 +55,21 @@ export async function inscribeRow({ connection, wallet, burner, kind, body, spee
   }
 
   await sweep(connection, burner, wallet.publicKey).catch((e) => console.warn("[feed] sweep skipped:", e && e.message));
+  return sig;
+}
+
+export async function inscribeRow({ connection, wallet, burner, kind, body, speed, onProgress, onRetry }) {
+  const row = JSON.stringify({ kind, body, who: wallet.publicKey.toBase58() });
+  const sig = await fundedWrite({ connection, wallet, burner, row, onRetry,
+    write: () => writeFeedRow({ connection, burner, row, owner: wallet.publicKey, speed, onProgress }) });
+  return { sig, row };
+}
+
+// Record a launched coin in the registry. `token` is the row without `who`.
+export async function recordLaunch({ connection, wallet, burner, token }) {
+  const row = { ...token, who: wallet.publicKey.toBase58() };
+  const sig = await fundedWrite({ connection, wallet, burner, row: JSON.stringify(row),
+    write: () => writer.writeRow(connection, burner, dbRootSeed, tokensSeed, JSON.stringify(row), false, [], { speed: "light" }) });
   return { sig, row };
 }
 
