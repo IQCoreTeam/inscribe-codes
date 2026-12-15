@@ -52,7 +52,7 @@ function stdAdapter(w) {
       if (f) {
         const [out] = await f.signAndSendTransaction({ account: adapter.account, transaction: tx.serialize(), chain: adapter.account.chains && adapter.account.chains[0] });
         const sig = out.signature; // bytes per the standard; some wallets return base58
-        return { signature: typeof sig === "string" ? sig : bs58ish(sig) };
+        return { signature: typeof sig === "string" ? sig : base58(sig) };
       }
       throw new Error(w.name + " cannot send transactions directly");
     },
@@ -61,8 +61,17 @@ function stdAdapter(w) {
   return adapter;
 }
 
-// web3's PublicKey gives us base58 without pulling a codec in.
-const bs58ish = (bytes) => { try { return new PublicKey(bytes).toBase58(); } catch (e) { return Array.from(bytes).join(","); } };
+// Base58 of a signature. web3's PublicKey only encodes 32 bytes and a
+// signature is 64, so the digits are worked out here.
+const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function base58(bytes) {
+  let n = 0n;
+  for (const b of bytes) n = (n << 8n) | BigInt(b);
+  let out = "";
+  for (; n > 0n; n /= 58n) out = BASE58[Number(n % 58n)] + out;
+  for (const b of bytes) { if (b) break; out = "1" + out; }
+  return out;
+}
 
 function injectedAdapter(provider, name) {
   return {
