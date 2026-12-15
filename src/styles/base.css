@@ -731,6 +731,18 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
 
 /* ── phones (<= 640px): stack what sits side by side, one card per row. Every
    rule lives in this block so wider viewports render exactly as before. ── */
+/* ── wallet chooser (ui/wallet-picker.js) ── */
+.wp { z-index: 60; align-items: center; }
+.wp-win { width: min(420px, 100%); }
+.wp-body { padding: 16px; display: grid; gap: 8px; }
+.wp-body p { margin: 0 0 8px; }
+.wp-row { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; gap: 12px; align-items: center; width: 100%; padding: 10px 12px; border: 1px solid var(--line); background: var(--panel); color: var(--ink2); font: 400 20px/1.2 "Jersey 15", monospace; text-align: left; text-decoration: none; cursor: pointer; box-sizing: border-box; }
+.wp-row:hover, .wp-row:focus-visible { border-color: var(--acc); background: rgba(63, 210, 79, 0.08); outline: none; }
+.wp-row:hover .sm { color: var(--acc); }
+.wp-ico { width: 36px; height: 36px; display: grid; place-items: center; border: 1px solid var(--line); background: var(--bg); font: 400 11px/1 "Silkscreen", monospace; color: var(--mut); text-transform: uppercase; overflow: hidden; }
+.wp-ico img { width: 100%; height: 100%; object-fit: contain; }
+.wp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 @media (max-width: 640px) {
   .mk-popgrid { grid-template-columns: 1fr; }
   .mkrow, .mkhead { grid-template-columns: 36px minmax(0, 1.4fr) minmax(0, 1fr) 40px 64px; }

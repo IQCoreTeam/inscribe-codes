@@ -14,7 +14,8 @@ export async function restoreWallet() {
 }
 
 export async function connectWallet() {
-  session.wallet = await (await walletsApi()).connect();
+  session.wallet = await (await import("../../ui/wallet-picker.js")).connectSolana();
+  session.burner = null;
   return session.wallet;
 }
 
@@ -29,9 +30,19 @@ export async function ensureBurner() {
 export const addr = () => (session.wallet ? session.wallet.publicKey.toBase58() : null);
 
 // The nav wallet slot on every NFT page: silent restore of an approved wallet,
-// then onChange repaints whatever the page gates on the wallet.
+// click the pill to disconnect; onChange repaints whatever the page gates on
+// the wallet.
 export function paintWalletPill(el, onChange) {
-  const paint = () => paintNavWallet(el, addr(), () => connectWallet().then(() => { paint(); onChange && onChange(); }));
+  const changed = () => { paint(); onChange && onChange(); };
+  const paint = () => paintNavWallet(el, addr(), () => connectWallet().then(changed), async () => {
+    await (await walletsApi()).disconnect();
+    session.wallet = null; session.burner = null;
+    changed();
+  });
   paint();
-  if (!addr()) restoreWallet().then((w) => { if (w) { paint(); onChange && onChange(); } });
+  walletsApi().then(async (wallets) => {
+    // The wallet may have been disconnected on another page since this one last showed.
+    if (session.wallet !== wallets.current()) { session.wallet = wallets.current(); session.burner = null; changed(); }
+    if (!addr() && await restoreWallet()) changed();
+  });
 }

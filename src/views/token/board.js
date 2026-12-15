@@ -222,8 +222,9 @@ function switchChain(root, chain) {
 async function wireWallet(root) {
   const sol = await import("../../chain/wallets.js");
   st.connectWallet = async () => {
-    if (st.chain === "solana") st.sol.wallet = await sol.connect();
-    else { const { connectEvm } = await import("../../chain/evm.js"); st.hood.address = await connectEvm(); }
+    const { connectSolana, connectHood } = await import("../../ui/wallet-picker.js");
+    if (st.chain === "solana") st.sol.wallet = await connectSolana();
+    else st.hood.address = await connectHood();
     paintWalletPill(root); paintModal(root);
   };
   st.disconnectWallet = async () => {
@@ -231,6 +232,8 @@ async function wireWallet(root) {
     else { const { disconnectEvm } = await import("../../chain/evm.js"); disconnectEvm(); st.hood.address = null; st.hood.mine = null; }
     paintWalletPill(root); paintModal(root);
   };
+  // The wallet may have been disconnected on another page since this one last showed.
+  if (st.sol.wallet !== sol.current()) { st.sol.wallet = sol.current(); st.sol.burner = null; st.sol.mine = null; }
   paintWalletPill(root);
   sol.restore().then((w) => { if (w) { st.sol.wallet = w; paintWalletPill(root); paintModal(root); } });
   import("../../chain/evm.js").then(({ connectEvm }) => connectEvm({ silent: true }).then((a) => { if (a) { st.hood.address = a; paintWalletPill(root); } }).catch(() => {}));

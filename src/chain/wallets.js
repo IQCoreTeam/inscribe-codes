@@ -7,13 +7,15 @@ const REMEMBER = "ic_wallet";
 const registered = new Map();
 let active = null;
 
+// Declared before the handshake: a wallet already on the page answers
+// app-ready synchronously, inside the dispatch below.
+const hasSolana = (w) => w && w.features && (w.chains || []).some((c) => c.startsWith("solana:")) && w.features["standard:connect"];
+
 // Wallet Standard handshake: wallets announce themselves on register-wallet
 // and in response to app-ready.
 const api = { register: (...wallets) => { for (const w of wallets) if (hasSolana(w)) registered.set("std:" + w.name, w); } };
 window.addEventListener("wallet-standard:register-wallet", (e) => { try { e.detail(api); } catch (err) {} });
 try { window.dispatchEvent(new CustomEvent("wallet-standard:app-ready", { detail: api })); } catch (e) {}
-
-const hasSolana = (w) => w && w.features && (w.chains || []).some((c) => c.startsWith("solana:")) && w.features["standard:connect"];
 
 function stdAdapter(w) {
   const feat = w.features;
@@ -66,7 +68,7 @@ function injectedAdapter(provider, name) {
   return {
     id: "inj:" + name,
     name,
-    icon: null,
+    icon: (registered.get("std:" + name) || {}).icon || null,
     get publicKey() { return provider.publicKey; },
     async connect(opts) {
       await provider.connect(opts && opts.silent ? { onlyIfTrusted: true } : undefined);
@@ -91,11 +93,12 @@ export function wallets() {
   return out;
 }
 
+// Connect the wallet the user picked (ui/wallet-picker.js chooses the id).
 export async function connect(id) {
-  const list = wallets();
-  if (!list.length) throw new Error("no Solana wallet found. install Phantom, Solflare or any Wallet Standard wallet.");
-  const pick = id ? list.find((w) => w.id === id) : list[0];
+  const pick = wallets().find((w) => w.id === id);
   if (!pick) throw new Error("that wallet is no longer available");
+  // Another wallet stays connected until told otherwise; drop it first.
+  if (active && active.id !== id) await active.disconnect();
   active = await pick.connect();
   try { localStorage.setItem(REMEMBER, active.id); } catch (e) {}
   return active;
@@ -113,6 +116,7 @@ export async function restore() {
 
 export function current() { return active && active.publicKey ? active : null; }
 
+// Forget the wallet: nothing reconnects it until the user picks one again.
 export async function disconnect() {
   if (active) await active.disconnect();
   active = null;

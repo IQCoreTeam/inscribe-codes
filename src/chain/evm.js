@@ -37,7 +37,7 @@ const found = new Map();
 window.addEventListener("eip6963:announceProvider", ({ detail }) => {
   if (!detail || !detail.info || !detail.info.rdns || typeof (detail.provider || {}).request !== "function") return;
   if ([...found.values()].some((w) => w.provider === detail.provider)) return;
-  found.set(detail.info.rdns, { id: detail.info.rdns, name: detail.info.name, provider: detail.provider });
+  found.set(detail.info.rdns, { id: detail.info.rdns, name: detail.info.name, icon: detail.info.icon || null, provider: detail.provider });
 });
 try { window.dispatchEvent(new Event("eip6963:requestProvider")); } catch (e) {}
 

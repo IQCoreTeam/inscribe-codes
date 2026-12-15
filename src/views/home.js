@@ -97,12 +97,12 @@ export async function mount(root) {
 const fail = (root, sel) => { root.querySelector(sel).innerHTML = '<span class="sm">unavailable right now</span>'; };
 
 async function wireWallet(el) {
-  const { restore, connect, current } = await import("../chain/wallets.js");
+  const { restore, disconnect, current } = await import("../chain/wallets.js");
+  const { connectSolana } = await import("../ui/wallet-picker.js");
   const paint = () => {
     const w = current();
-    el.innerHTML = w ? "<span>" + esc(shortAddr(w.publicKey.toBase58())) + "</span>"
-      : '<button type="button" class="sm lnk home-wallet-button">Connect wallet</button>';
-    if (!w) el.querySelector(".lnk").onclick = () => connect().then(paint).catch((e) => alert(e.message));
+    el.innerHTML = `<button type="button" class="sm lnk home-wallet-button"${w ? ' title="click to disconnect"' : ""}>${w ? esc(shortAddr(w.publicKey.toBase58())) : "Connect wallet"}</button>`;
+    el.querySelector(".lnk").onclick = () => (w ? disconnect() : connectSolana()).then(paint).catch((e) => alert(e.message));
   };
   paint();
   restore().then((w) => { if (w) paint(); });
