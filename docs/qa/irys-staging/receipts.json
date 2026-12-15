@@ -1,0 +1,62 @@
+{
+  "devnet": {
+    "deposit": {
+      "kind": "deposit",
+      "lamports": 425432,
+      "signature": "3YCG27KZR9nYrsRW3sneNajzh39ckDsXEXxjUwgLss8mMLNNeGGx7Lu9K6sRUFyyGDKJybPhEPFQgSrfcXDCtmau"
+    },
+    "finalized": true,
+    "uploadCount": 2,
+    "creditAfterFirstImageLamports": 218321,
+    "secondUploadShortfallLamports": 0,
+    "leftoverCreditLamports": 11259,
+    "verifiedReadback": true,
+    "imageReferences": [
+      {
+        "id": "5g93BMpX16N4aF42xLNkFdTVvCninzSm1XTZYvZJjmv8",
+        "length": 44,
+        "bytes": 446492,
+        "sha": "b5fa05c759b435d7b9a7043e3c834cc1de9caa83301806cfea8db1fc8f89bcd9"
+      },
+      {
+        "id": "RXV8w5yAz4YscIkCxcMO8S-QOTOZI6DexZa--iGQ95k",
+        "length": 43,
+        "bytes": 446492,
+        "sha": "b5fa05c759b435d7b9a7043e3c834cc1de9caa83301806cfea8db1fc8f89bcd9"
+      },
+      {
+        "id": "EftPRaD7bmE7rMML8yZiTH1hB3ttkpxm65sA1o5v9GUW",
+        "length": 44,
+        "bytes": 446387,
+        "sha": "b342d55d6889d8b6305775bbcc6e33134b0f13830913d17ddd825a1be815eae5"
+      },
+      {
+        "id": "yx4ak9OGGP4iNY_bcePEd27F8Mc7EJ76mrhCK2pkW-c",
+        "length": 43,
+        "bytes": 446387,
+        "sha": "b342d55d6889d8b6305775bbcc6e33134b0f13830913d17ddd825a1be815eae5"
+      }
+    ]
+  },
+  "surfpool": {
+    "chain": "offline Surfpool",
+    "storage": "loopback Irys fixture",
+    "counts": {
+      "fund": 2,
+      "deposit": 1,
+      "deploy": 1,
+      "refund": 1
+    },
+    "approvals": 2,
+    "creditAfterFirstImage": 184190,
+    "credit": 47806,
+    "uploadCount": 2,
+    "inscriptions": [
+      "2Yu5yfp5FZNuFy1XAVa6GLx1Crrv3mS8mpJr5SzuzG5yRcZ1P52Ge5JSn1RPNB56aV6Reay84mxN2FTNnpMZevA9",
+      "3uqsraYWJFFktFqkmXWpXB4cBQb62vPChAw1LQXmFoYwNkGuPTNzUh85mGEUdV1ctMAfWYoWxufPwHx9f57hXVvX"
+    ],
+    "burnerBalance": 0,
+    "confirmedDeployment": "4NMXrWKErJRT4dX63En7r5vXfpm3wSun42z5wMkXSPDtVNh38WEz7JeGffWcERACstEYwkak8iNmc4t8G6nzjU1w",
+    "collection": "3kH7kZ7MPv8WCNQpRW8e16nGJf3E5kNYT9zhBUAapZBX"
+  }
+}
