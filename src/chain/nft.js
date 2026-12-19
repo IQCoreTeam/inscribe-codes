@@ -19,10 +19,10 @@ import { call, collection as getCollection, curOf } from "../services/nft-backen
 import { notify, imgUrl, posterUrl, mediaUrl, lockedCardUrl } from "../services/gateway.js";
 
 // One popup funds the whole mint, so the budget is generous and the remainder
-// sweeps back: deposit + price + the program's platform fee + register-time
-// rents + both inscriptions at their caps. A stock-priced mint pays the price
-// and fee in the token (tokenDue) and budgets SOL for the two payee token
-// accounts it may have to open instead.
+// sweeps back: price + the program's platform fee (the SOL deposit counts
+// toward the price) + register-time rents + both inscriptions at their caps. A
+// stock-priced mint pays the price and fee in the token (tokenDue) and budgets
+// SOL for the two payee token accounts it may have to open instead.
 const PLATFORM_FEE_BPS = 500; // must track the program constant
 const ASSET_OVERHEAD = 12_000_000; // Core asset + record rent + register fee, swept back
 const IMAGE_CAP_BYTES = 256 * 1024;
@@ -37,7 +37,10 @@ export function mintBudget(col, accountRent) {
   const imageRowBytes = Math.ceil((IMAGE_CAP_BYTES * 4) / 3) + 128; // base64 + row wrapper
   const img = estimateCost(imageRowBytes, accountRent === undefined ? {} : { accountRent }).total;
   const meta = estimateCost(META_CAP_BYTES, { accountRent: 0 }).total; // accounts exist after C
-  return deposit + (curOf(col) ? 2 * TOKEN_ACCOUNT_RENT : price + feeOf(price)) + ASSET_OVERHEAD + img + meta;
+  const paymentSol = curOf(col)
+    ? deposit + (price > 0 ? 2 * TOKEN_ACCOUNT_RENT : 0)
+    : Math.max(price, deposit) + feeOf(price);
+  return paymentSol + ASSET_OVERHEAD + img + meta;
 }
 
 // ── Resume checkpoints ──────────────────────────────────────────────────────
@@ -128,6 +131,32 @@ async function reportLanded(slug, reservationId) {
   }
 }
 
+// Pre-check the live on-chain phase before funding or sending a non-refundable
+// deposit, so closed phases, stale tabs, or mid-flight price increases fail
+// before any SOL leaves the burner. Falls back to GET /c/:slug on backends that
+// predate /phase.
+async function refreshLivePhase(slug, col) {
+  const r = await call("/c/" + slug + "/phase");
+  if (r.status === 200 && r.json) {
+    if (!r.json.open) throw new Error(r.json.reason || "no open mint phase right now");
+    return {
+      ...col,
+      priceLamports: r.json.priceLamports ?? col.priceLamports,
+      depositLamports: r.json.depositLamports ?? col.depositLamports,
+      treasury: r.json.treasury || col.treasury,
+    };
+  }
+  if (r.status === 404) {
+    const fresh = await getCollection(slug);
+    const now = Math.floor(Date.now() / 1000);
+    if (fresh.startAt && now < fresh.startAt) throw new Error("mint has not started");
+    if (fresh.endAt && now > fresh.endAt) throw new Error("mint has ended");
+    if (fresh.maxSupply && fresh.minted >= fresh.maxSupply) throw new Error("sold out");
+    return fresh;
+  }
+  throw new Error((r.json && r.json.error) || "could not verify live mint phase (" + r.status + ")");
+}
+
 // ── mint ────────────────────────────────────────────────────────────────────
 // onStage(stage, extra): funding, deposit, reserve, image, metadata, register,
 // confirming, done. onProgress drives the chunk bar for C.
@@ -135,7 +164,7 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
   const who = wallet.publicKey.toBase58();
   const burnerPk = burner.publicKey.toBase58();
   const stage = (s, x) => { try { onStage && onStage(s, x); } catch (e) {} };
-  const col = collection || (await getCollection(slug));
+  let col = collection || (await getCollection(slug));
   const cur = curOf(col);
   const mint = cur && new PublicKey(cur.mint);
   const decimals = cur && (await mintDecimals(connection, mint));
@@ -149,24 +178,34 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
 
   // 1. Fund once for the whole mint.
   if (!p.funded) {
+    if (!p.reservationId && !p.depositSig) col = await refreshLivePhase(slug, col);
     stage("funding");
     const accountRent = await getAccountRent(connection, burner.publicKey);
-    await topUp(connection, wallet, burner.publicKey, mintBudget(col, accountRent), cur && { ...cur, decimals, amount: tokenDue(col) });
+    const dueTok = cur ? tokenDue(col) : 0;
+    await topUp(connection, wallet, burner.publicKey, mintBudget(col, accountRent), cur && dueTok > 0 ? { ...cur, decimals, amount: dueTok } : null);
     p.funded = true; saveProgress(slug, p);
   }
 
   // 2. Deposit (burner -> creator treasury), then reserve an index.
   if (!p.reservationId) {
-    if (Number(col.depositLamports) > 0 && !p.depositSig) {
-      stage("deposit");
-      p.depositSig = await burnerSend(connection, burner, [SystemProgram.transfer({ fromPubkey: burner.publicKey, toPubkey: new PublicKey(col.treasury), lamports: Number(col.depositLamports) })], "deposit transfer");
-      saveProgress(slug, p);
+    if (!p.depositSig) {
+      const live = await refreshLivePhase(slug, col);
+      if (Number(live.priceLamports || 0) > Number(col.priceLamports || 0)) {
+        delete p.funded; saveProgress(slug, p);
+        throw new Error("mint price changed; press Resume to fund the new price");
+      }
+      col = live;
+      if (Number(col.depositLamports) > 0) {
+        stage("deposit");
+        p.depositSig = await burnerSend(connection, burner, [SystemProgram.transfer({ fromPubkey: burner.publicKey, toPubkey: new PublicKey(col.treasury), lamports: Number(col.depositLamports) })], "deposit transfer");
+        saveProgress(slug, p);
+      }
     }
     stage("reserve");
     const r = await call("/c/" + slug + "/reserve", { wallet: who, burner: burnerPk, depositSig: p.depositSig || undefined });
     if (r.status !== 200) {
-      if (r.status === 409) { clearProgress(slug); throw new Error("that deposit was already used; start a new mint"); }
-      throw new Error((r.json && r.json.error) || "reserve failed (" + r.status + ")");
+      if (r.status === 400 || r.status === 403 || r.status === 409) clearProgress(slug);
+      throw new Error((r.json && r.json.error) || (r.status === 409 ? "that deposit was already used; start a new mint" : "reserve failed (" + r.status + ")"));
     }
     Object.assign(p, {
       reservationId: r.json.reservationId, index: r.json.index, arweaveId: r.json.arweaveId,
@@ -204,7 +243,7 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
   else { asset = Keypair.generate(); p.asset = Array.from(asset.secretKey); saveProgress(slug, p); }
   stage("register");
   await touch();
-  if (cur) await openPayeeAccounts(connection, burner, col, mint);
+  if (cur && tokenDue(col) > 0) await openPayeeAccounts(connection, burner, col, mint);
   let co = await mintCall(slug, { reservationId: p.reservationId, inscriptionSig: p.C, metaSig: p.M, asset: asset.publicKey.toBase58() });
 
   let mintSig = null;
