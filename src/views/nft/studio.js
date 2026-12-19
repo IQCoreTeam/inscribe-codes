@@ -17,7 +17,7 @@ const st = {
   layers: [], sel: 0, supply: 100, mainPicks: null, generated: null, confirm: false, showMeta: false,
   handItems: [], selItem: 0,
   folderItems: null, folderReport: null,
-  priceSol: "0.01", depositSol: "0", royaltyPct: "5", sequential: false,
+  priceSol: "0.01", royaltyPct: "5", sequential: false,
   // Stock tokens offered to this visitor, each with its issuer (empty = SOL
   // only), and the chosen one: null prices the collection in SOL.
   stocks: [], currency: null,
@@ -319,9 +319,6 @@ function settingsHtml() {
         : "<option>SOL</option>"}</select></div>` : ""}
       <div><div class="fl">Price (${st.currency ? esc(st.currency.symbol) : "SOL"})</div><input class="inp" id="ns_price" value="${esc(st.priceSol)}"></div>
       <div><div class="fl">Supply</div><input class="inp" value="${n}" readonly></div>
-      ${st.currency
-        ? `<div><div class="fl">Deposit</div><input class="inp" value="none for a ${esc(st.currency.symbol)} price" readonly></div>`
-        : `<div><div class="fl">Deposit (SOL, paid at reservation, counts toward the price)</div><input class="inp" id="ns_deposit" value="${esc(st.depositSol)}"></div>`}
       <div><div class="fl">Royalties (%)</div><input class="inp" id="ns_royalty" value="${esc(st.royaltyPct)}"></div>
       <div class="span2"><div class="fl">Payout wallet</div><input class="inp" value="${esc(shortAddr(addr()))} (you)" readonly></div>
     </div>
@@ -502,7 +499,6 @@ function wire(root, modal) {
   on("#ns_provider", (el) => { el.onchange = () => { st.currency = st.stocks.find((c) => c.issuer === el.value) || null; paint(root); }; });
   on("#ns_token", (el) => { el.onchange = () => { st.currency = st.stocks.find((c) => c.mint === el.value); paint(root); }; });
   on("#ns_price", (el) => { el.oninput = () => { st.priceSol = el.value; }; });
-  on("#ns_deposit", (el) => { el.oninput = () => { st.depositSol = el.value; }; });
   on("#ns_royalty", (el) => { el.oninput = () => { st.royaltyPct = el.value; }; });
   all(".ns_assign", (el) => { el.onclick = () => { st.sequential = el.dataset.s === "1"; paint(root); }; });
 
@@ -624,9 +620,8 @@ async function runDeploy(root) {
     const burner = await ensureBurner();
     const spec = {
       slug: st.slug, name: st.name.trim(), symbol: st.symbol.trim(), description: st.description.trim(),
-      // Raw units of the chosen currency. A token price takes no SOL deposit.
+      // Raw units of the chosen currency.
       price: Math.round(parseFloat(st.priceSol || "0") * 10 ** (st.currency ? st.currency.decimals : 9)) || 0,
-      deposit: st.currency ? 0 : Math.round(parseFloat(st.depositSol || "0") * 1e9) || 0,
       currency: st.currency ? st.currency.mint : "SOL",
       royaltyBps: Math.round(parseFloat(st.royaltyPct || "0") * 100) || 0,
       sequential: st.sequential,
