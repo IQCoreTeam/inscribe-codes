@@ -64,7 +64,7 @@ function stdAdapter(w) {
 // Base58 of a signature. web3's PublicKey only encodes 32 bytes and a
 // signature is 64, so the digits are worked out here.
 const BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
-function base58(bytes) {
+export function base58(bytes) {
   let n = 0n;
   for (const b of bytes) n = (n << 8n) | BigInt(b);
   let out = "";

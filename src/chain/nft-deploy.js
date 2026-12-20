@@ -7,10 +7,10 @@
 // small batches. Leftover sweeps back. Every step is checkpointed so an
 // interrupted deploy resumes without re-paying.
 import { Keypair, Transaction } from "@solana/web3.js";
-import bs58 from "bs58";
 import { writer } from "@iqlabs-official/solana-sdk";
 import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck } from "./burner.js";
 import { writeFeedRow } from "./feed.js";
+import { base58 } from "./wallets.js";
 import { bytesToBase64, base64ToBytes, sha256Hex } from "./nft.js";
 import { call, collection as getCollection } from "../services/nft-backend.js";
 import { notify } from "../services/gateway.js";
@@ -243,11 +243,11 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
     const tx = Transaction.from(base64ToBytes(d.json.transaction));
     tx.partialSign(burner, col);
     const wire = tx.serialize();
-    const deploySig = bs58.encode(tx.signature);
+    const deploySig = base58(tx.signature);
     p = {
       wallet: who, burner: burnerPk, name: p.name, stagingId: p.stagingId, itemCount: p.itemCount,
       manifestSig: p.manifestSig, metaSig: p.metaSig, collection, registry: d.json.registry,
-      deploySig, confirmed: false,
+      deploySig, confirmed: false, lastValidBlockHeight: d.json.lastValidBlockHeight,
     };
     if (!saveProgress(slug, p)) {
       throw new Error("Could not save the signed deployment. Free up browser storage and retry.");
@@ -263,9 +263,18 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
   } else if (p.confirmed === false) {
     stage("confirm");
     const { value: [status] } = await connection.getSignatureStatuses([p.deploySig], { searchTransactionHistory: true });
-    if (!status || !["confirmed", "finalized"].includes(status.confirmationStatus)) {
+    if (!status) {
+      // Never seen and its blockhash is past: it can no longer land, so the next
+      // run builds a fresh deployment from the same staged upload. Before that
+      // point it may still land, and rebuilding would deploy (and charge) twice.
+      if (p.lastValidBlockHeight && (await connection.getBlockHeight("confirmed")) > p.lastValidBlockHeight) {
+        for (const k of ["deploySig", "confirmed", "lastValidBlockHeight", "collection", "registry"]) delete p[k];
+        saveProgress(slug, p);
+        throw new Error("The deployment transaction expired before it landed. Nothing was deployed; run it again.");
+      }
       throw new Error("The original deployment is not confirmed yet.");
     }
+    if (!["confirmed", "finalized"].includes(status.confirmationStatus)) throw new Error("The original deployment is not confirmed yet.");
     if (status.err) throw new Error("The original deployment failed on chain. Review its transaction before starting a new deployment.");
   }
   if (p.confirmed === false) {
