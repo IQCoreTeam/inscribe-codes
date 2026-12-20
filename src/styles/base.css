@@ -60,14 +60,11 @@ img { display: block; }
 .navbtn2 { border: 1px solid var(--mut); color: var(--ink2); padding: 7px 12px; }
 .navbtn2:hover { border-color: var(--acc); color: var(--acc); }
 .navbrand { display: flex; }
-#nav_chain { container: chain-switch / inline-size; flex: 0 1 150px; width: 150px; min-width: 64px; }
+#nav_chain { flex: 0 1 136px; width: 136px; min-width: 72px; }
 #nav_chain:empty { display: none; }
 #nav_chain .navbtn2 { width: 100%; box-sizing: border-box; }
 #nav_chain .navchain { width: 100%; box-sizing: border-box; background-color: var(--bg); color: var(--ink2); border-color: var(--mut); padding: 7px 28px 7px 10px; font: 400 16px/1.2 "Jersey 15", monospace; }
 #nav_chain .navchain:hover, #nav_chain .navchain:focus-visible { border-color: var(--acc); color: var(--acc); }
-@container chain-switch (max-width: 130px) {
-  .nav-chain-word { display: none; }
-}
 .navlogo { height: 18px; filter: brightness(0) invert(0.75) sepia(1) hue-rotate(70deg) saturate(3); }
 .navlbl, #nav_mid { font: 400 16px "Jersey 15", monospace; color: var(--mut); white-space: nowrap; }
 .navstripwrap { flex: 1 1 0; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; }
@@ -845,8 +842,8 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
     display: flex; align-items: center; justify-content: center; box-sizing: border-box;
     min-width: 44px; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px; white-space: nowrap;
   }
-  #nav_chain { flex: 0 1 auto; width: auto; min-width: 0; }
-  #nav_chain .navchain { min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px 22px 4px 6px; background-position: calc(100% - 11px) 50%, calc(100% - 6px) 50%; }
+  #nav_chain { flex: 0 1 auto; width: auto; min-width: 0; max-width: 112px; }
+  #nav_chain .navchain { width: auto; max-width: 100%; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px 20px 4px 6px; background-position: calc(100% - 10px) 50%, calc(100% - 5px) 50%; }
   #markets > .wh { flex-wrap: wrap; row-gap: 6px; }
   #nav_wallet { margin-left: auto; }
 
@@ -867,6 +864,10 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
   .tk_row > * { min-width: 100%; }
   .tk_backdrop { padding: 12px 6px !important; }
   .tk_info { padding: 12px; }
+  #tk_flapmode { flex-direction: column; }
+  #tk_flapmode > * { padding: 11px 14px; }
+  #tk_flapmode > * + * { border-left: none; border-top: 1px solid var(--line); }
+  #tk_fside > * { padding: 10px 8px; font-size: 14px; }
 
   /* nft desk: one collection card per row, two item cards per row */
   .nf-desk { padding: 10px 8px 12px; gap: 12px; }

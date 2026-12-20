@@ -700,13 +700,13 @@ function paintFlapPanel(root) {
 }
 
 let flapQuoteSeq = 0;
-async function refreshFlapQuote(root) {
+async function refreshFlapQuote(root, { keepStatus = false } = {}) {
   const tr = st.flapTrade;
   const addr = String(tr.token || "").trim();
   if (!addr) { tr.live = null; tr.error = ""; paintFlapPanel(root); return; }
   if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) { tr.error = "enter a valid 0x BSC token address"; paintFlapPanel(root); return; }
   const seq = ++flapQuoteSeq;
-  tr.loading = true; tr.error = ""; tr.status = "";
+  tr.loading = true; tr.error = ""; if (!keepStatus) tr.status = "";
   paintFlapPanel(root);
   try {
     const [{ readProvider }, flap, { quoteFlapTrade }, { formatEther, parseUnits }] = await Promise.all([
@@ -768,7 +768,7 @@ async function executeFlapSwap(root) {
     tr.status = 'Swap confirmed: <a href="https://bscscan.com/tx/' + esc(out.txHash) + '" target="_blank" rel="noopener">' + esc(shortAddr(out.txHash)) + " &nearr;</a>";
     tr.loading = false;
     paintFlapPanel(root);
-    void refreshFlapQuote(root);
+    void refreshFlapQuote(root, { keepStatus: true });
   } catch (e) {
     tr.loading = false;
     tr.error = flapMod ? flapMod.decodePortalError(e) : String((e && e.message) || e);
