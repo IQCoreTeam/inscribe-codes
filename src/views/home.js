@@ -24,7 +24,7 @@ export async function mount(root) {
   <div class="grid2" style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:24px;align-items:end">
     <div style="position:relative;aspect-ratio:1;background:var(--panel)"><img src="public/img/hero.webp" width="880" height="880" alt="" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover"></div>
     <div style="display:flex;flex-direction:column;gap:14px">
-      <div class="sm" data-tty>inscribe.codes · Solana · Robinhood chain:</div>
+      <div class="sm" data-tty>inscribe.codes · Solana · Robinhood · BNB chain:</div>
       <div class="hero" style="min-height:3.6em"><span id="h_hero"></span><span class="ttycur"></span></div>
       <div class="cap" id="h_stat">*loading chain stats*</div>
     </div>
@@ -49,7 +49,7 @@ export async function mount(root) {
       <div class="sm" style="font-size:15px">TOKEN_LAUNCH.EXE · <span id="h_toklive">...</span>:</div>
       <div class="h4band"><img src="public/img/banner_token.webp" alt=""></div>
       <div class="big" style="font-size:26px">*Inscribe an image, text, anything, or pick one you already own. Name it, launch it. The coin page links back to the onchain original forever.</div>
-      <div class="cap">inscribe / launch / markets / chart</div>
+      <div class="cap">inscribe / launch / markets / chart · solana / robinhood / bnb</div>
       <a href="?view=token" class="h4cta"><span>&rarr; Launch a token</span></a>
     </div>
   </div>
@@ -71,6 +71,7 @@ export async function mount(root) {
     <div class="sm" data-tty>Related links:</div>
     <div class="big" style="display:flex;flex-wrap:wrap;gap:0 14px">
       <a href="?view=nft">Launch a collection</a><span>/</span>
+      <a href="?view=token&chain=bsc">BNB / Flap launchpad</a><span>/</span>
       <a href="https://iqlabs.mintlify.app/docs-typescript" target="_blank" rel="noopener">SDK / CLI docs</a><span>/</span>
       <a href="https://iqlabs.dev" target="_blank" rel="noopener">iqlabs.dev board</a>
     </div>

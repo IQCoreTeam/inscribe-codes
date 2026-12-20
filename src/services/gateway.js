@@ -79,19 +79,21 @@ export function notify(sig, row, extra = {}, table = feedTable) {
   }).catch(() => {});
 }
 
-export const imgUrl = (sig) => GATEWAYS[0] + "/img/" + sig + ".png";
+const netQuery = (network) => (network && network !== "solana" ? "?network=" + encodeURIComponent(network) : "");
+
+export const imgUrl = (sig, network) => GATEWAYS[0] + "/img/" + sig + ".png" + netQuery(network);
 // A video row's poster frame. The same route as imgUrl without the extension:
 // Cloudflare caches the .png form for a year, and holds stale copies of video
 // rows from before the route learned to serve their poster.
-export const posterUrl = (sig) => GATEWAYS[0] + "/img/" + sig;
-// An inscribed video or audio file, streamed by byte range.
-export const mediaUrl = (sig) => GATEWAYS[0] + "/media/" + sig;
-export const metaUrl = (sig) => GATEWAYS[0] + "/token-meta/" + sig;
+export const posterUrl = (sig, network) => GATEWAYS[0] + "/img/" + sig + netQuery(network);
+// An inscribed video, audio, or binary file, streamed by byte range.
+export const mediaUrl = (sig, network) => GATEWAYS[0] + "/media/" + sig + netQuery(network);
+export const metaUrl = (sig, network) => GATEWAYS[0] + "/token-meta/" + sig + netQuery(network);
 // The raw body of any inscription (a phase's wallet list, for one).
-export const dataUrl = (sig) => GATEWAYS[0] + "/data/" + sig;
+export const dataUrl = (sig, network) => GATEWAYS[0] + "/data/" + sig + netQuery(network);
 // The coin's inscribed metadata JSON (description, links, attributes); null when unknown.
-export const readTokenMeta = (sig) => gwFetch("/token-meta/" + sig);
-export const renderUrl = (sig) => GATEWAYS[0] + "/render/" + sig;
+export const readTokenMeta = (sig, network) => gwFetch("/token-meta/" + sig + netQuery(network));
+export const renderUrl = (sig, network) => GATEWAYS[0] + "/render/" + sig + netQuery(network);
 // Card picture of a hanLock-encrypted inscription (a Solana signature or an
 // EVM tx hash): the start of its ciphertext on the QUANTUM INSCRIBED template.
 export const lockedCardUrl = (tx) => "https://browser.iqlabs.dev/locked/" + tx + ".png";

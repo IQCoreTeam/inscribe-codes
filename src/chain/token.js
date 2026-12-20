@@ -53,3 +53,26 @@ export async function tokenBalance(connection, owner, mint) {
   const info = await connection.getParsedAccountInfo(ataOf(owner, mint));
   return info.value ? Number(info.value.data.parsed.info.tokenAmount.amount) : 0;
 }
+
+// Minimal ERC-20 read helpers for EVM chains (BSC / Robinhood), lazy-loading
+// ethers so Solana-only views never fetch EVM dependencies.
+const ERC20_READ_ABI = [
+  "function decimals() view returns (uint8)",
+  "function balanceOf(address account) view returns (uint256)",
+  "function allowance(address owner, address spender) view returns (uint256)",
+];
+
+export async function erc20Decimals(provider, tokenAddress) {
+  const { Contract, getAddress } = await import("ethers");
+  return Number(await new Contract(getAddress(tokenAddress), ERC20_READ_ABI, provider).decimals());
+}
+
+export async function erc20Balance(provider, owner, tokenAddress) {
+  const { Contract, getAddress } = await import("ethers");
+  return BigInt(await new Contract(getAddress(tokenAddress), ERC20_READ_ABI, provider).balanceOf(getAddress(owner)));
+}
+
+export async function erc20Allowance(provider, owner, spender, tokenAddress) {
+  const { Contract, getAddress } = await import("ethers");
+  return BigInt(await new Contract(getAddress(tokenAddress), ERC20_READ_ABI, provider).allowance(getAddress(owner), getAddress(spender)));
+}
