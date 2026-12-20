@@ -71,7 +71,6 @@ export async function mount(root) {
     <div class="sm" data-tty>Related links:</div>
     <div class="big" style="display:flex;flex-wrap:wrap;gap:0 14px">
       <a href="?view=nft">Launch a collection</a><span>/</span>
-      <a href="?view=token&chain=bsc">BNB / Flap launchpad</a><span>/</span>
       <a href="https://iqlabs.mintlify.app/docs-typescript" target="_blank" rel="noopener">SDK / CLI docs</a><span>/</span>
       <a href="https://iqlabs.dev" target="_blank" rel="noopener">iqlabs.dev board</a>
     </div>
