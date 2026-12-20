@@ -3,7 +3,7 @@
   "private": true,
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "test": "bun test tests/",
+    "test": "bun test tests/flap.test.js && node --test tests/*.mjs",
     "verify:anvil": "node scripts/verify-flap-anvil.mjs"
   },
   "devDependencies": {
