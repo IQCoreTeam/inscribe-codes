@@ -10,7 +10,7 @@
 //   C = feed row {kind:"image", body:"data:<mime>;base64,<bytes>", who:<wallet>}
 //       written with the user's inventory PDA referenced, exactly like a post.
 //   M = writer.codeIn of the backend's /json body, inscribed verbatim.
-import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Keypair, PublicKey, SystemProgram, Transaction, VersionedTransaction } from "@solana/web3.js";
 import { writer } from "@iqlabs-official/solana-sdk";
 import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck, TOKEN_ACCOUNT_RENT } from "./burner.js";
 import { ataOf, createAtaIx, transferIx, tokenBalance, mintDecimals } from "./token.js";
@@ -33,11 +33,11 @@ const tokenDue = (col) => Number(col.priceLamports || 0) + feeOf(Number(col.pric
 
 export function mintBudget(col, accountRent) {
   const price = Number(col.priceLamports || 0);
-  const deposit = Number(col.depositLamports || 0);
   const imageRowBytes = Math.ceil((IMAGE_CAP_BYTES * 4) / 3) + 128; // base64 + row wrapper
   const img = estimateCost(imageRowBytes, accountRent === undefined ? {} : { accountRent }).total;
   const meta = estimateCost(META_CAP_BYTES, { accountRent: 0 }).total; // accounts exist after C
-  return deposit + (curOf(col) ? 2 * TOKEN_ACCOUNT_RENT : price + feeOf(price)) + ASSET_OVERHEAD + img + meta;
+  // The SOL deposit is part of the price (paid first, netted at mint), not on top of it.
+  return (curOf(col) ? 2 * TOKEN_ACCOUNT_RENT : price + feeOf(price)) + ASSET_OVERHEAD + img + meta;
 }
 
 // ── Resume checkpoints ──────────────────────────────────────────────────────
@@ -109,11 +109,14 @@ async function mintCall(slug, body) {
   throw new Error("verification is temporarily unavailable; try again in a moment");
 }
 
+// The co-signed mint arrives as a v0 transaction (through the backend's lookup
+// table) or a legacy one; VersionedTransaction reads both and keeps the
+// registrar's signature while the burner and the asset key add theirs.
 async function sendRegister(connection, co, burner, asset) {
-  const tx = Transaction.from(base64ToBytes(co.transaction));
-  tx.partialSign(burner, asset);
+  const tx = VersionedTransaction.deserialize(base64ToBytes(co.transaction));
+  tx.sign([burner, asset]);
   const sig = await connection.sendRawTransaction(tx.serialize());
-  if (!(await confirmOrCheck(connection, sig, tx.recentBlockhash, co.lastValidBlockHeight))) throw new Error("register tx was not confirmed");
+  if (!(await confirmOrCheck(connection, sig, tx.message.recentBlockhash, co.lastValidBlockHeight))) throw new Error("register tx was not confirmed");
   return sig;
 }
 
@@ -135,7 +138,7 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
   const who = wallet.publicKey.toBase58();
   const burnerPk = burner.publicKey.toBase58();
   const stage = (s, x) => { try { onStage && onStage(s, x); } catch (e) {} };
-  const col = collection || (await getCollection(slug));
+  let col = collection || (await getCollection(slug));
   const cur = curOf(col);
   const mint = cur && new PublicKey(cur.mint);
   const decimals = cur && (await mintDecimals(connection, mint));
@@ -146,6 +149,16 @@ export async function mint({ connection, wallet, burner, slug, collection, onSta
   if (p && (p.wallet !== who || p.burner !== burnerPk)) p = null;
   p = p || { wallet: who, burner: burnerPk };
   const touch = () => (p.reservationId ? call("/c/" + slug + "/reserve/touch", { reservationId: p.reservationId }).catch(() => {}) : Promise.resolve());
+
+  // A fresh mint asks the chain's phase what it costs before any SOL moves: the
+  // page's copy of the price can be stale, and a closed or full phase would
+  // refuse the reservation after the deposit was paid.
+  if (!p.funded) {
+    const live = await call("/c/" + slug + "/phase");
+    if (live.status !== 200) throw new Error((live.json && live.json.error) || "could not check the mint phase (" + live.status + ")");
+    if (!live.json.open) throw new Error(live.json.reason);
+    col = { ...col, priceLamports: live.json.priceLamports, depositLamports: live.json.depositLamports, treasury: live.json.treasury };
+  }
 
   // 1. Fund once for the whole mint.
   if (!p.funded) {
