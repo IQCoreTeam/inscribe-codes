@@ -528,6 +528,24 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
 .nf-handle .inp { border: none; padding-left: 2px; }
 .nf-opts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 12px; }
 .nf-opt { border: 1px solid var(--line); padding: 12px 14px; }
+.nf-phases { display: flex; flex-direction: column; gap: 8px; margin: 10px 0 4px; }
+.nf-phhead { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.nf-phbtn { padding: 4px 10px; font-size: 13px; }
+.nf-phrow { width: 100%; text-align: left; background: #031005; border: 1px solid var(--line); padding: 9px 11px; color: var(--ink); cursor: pointer; font: 400 15px/1.35 "Jersey 15", monospace; display: flex; flex-direction: column; gap: 3px; transition: border-color 0.15s, background 0.15s; }
+.nf-phrow:hover { border-color: var(--mut); }
+.nf-phrow.on { border-color: var(--acc); background: rgba(63, 210, 79, 0.08); }
+.nf-phrow-top, .nf-phrow-mid { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.nf-phgate { font: 400 14px "Silkscreen", monospace; color: var(--ink); letter-spacing: 0.04em; }
+.nf-phrow-sub { font-size: 13px; opacity: 0.8; overflow-wrap: anywhere; }
+.nf-phbadge { font: 400 11px/1.5 "Silkscreen", monospace; padding: 1px 6px; border: 1px solid currentColor; }
+.nf-phbadge.mint { color: var(--acc); }
+.nf-phbadge.amber { color: var(--cta); }
+.nf-phbadge.bad { color: var(--bad); }
+.nf-phbadge.dim { color: var(--mut); }
+.nf-phmanage, .nf-phcard { border: 1px solid var(--line); padding: 10px 12px; background: rgba(0, 0, 0, 0.28); }
+.nf-phcards { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
+.nf-phgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+@media (max-width: 640px) { .nf-phgrid { grid-template-columns: 1fr; } }
 .nf-bignum { font: 400 64px "Terminal16", "Jersey 15", monospace; color: var(--ink); }
 .nf-bignum small { font-size: 29px; }
 .nf-done3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-top: 14px; font: 400 16px/1.7 "Jersey 15", monospace; color: var(--mut); }

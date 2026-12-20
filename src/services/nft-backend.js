@@ -41,6 +41,15 @@ export const listings = (slug, limit = 200) => read("/c/" + slug + "/listings?li
 export const market = async () => (await read("/market")).collections || [];
 export const held = async (wallet) => (await read("/owner/" + wallet)).items || [];
 export const assetInfo = (address) => read("/asset/" + address);
+export function phase(slug, wallet, phaseId) {
+  const params = new URLSearchParams();
+  if (wallet) params.set("wallet", wallet);
+  if (phaseId !== undefined && phaseId !== null) params.set("phaseId", String(phaseId));
+  const qs = params.toString();
+  return call("/c/" + slug + "/phase" + (qs ? "?" + qs : ""));
+}
+export const claimPass = (slug, body) => call("/c/" + slug + "/claim-pass", body);
+export const phasesTx = (body) => call("/creator/phases-tx", body);
 
 // The stock-token currencies this visitor may price and pay in. The backend
 // decides by region and returns an empty list where they are not offered. This

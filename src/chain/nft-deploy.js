@@ -12,6 +12,7 @@ import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck } from "./bu
 import { writeFeedRow } from "./feed.js";
 import { base58 } from "./wallets.js";
 import { bytesToBase64, base64ToBytes, sha256Hex } from "./nft.js";
+import { buildMerkleTree, parseWalletList } from "./merkle.js";
 import { call, collection as getCollection } from "../services/nft-backend.js";
 import { notify } from "../services/gateway.js";
 import { compressImage, encodeCollectionItem } from "../ui/image.js";
@@ -46,6 +47,53 @@ export function pendingFinalizations(wallet) {
         : [];
     });
   } catch (e) { return []; }
+}
+
+// True when the creator configured anything beyond the default single open phase.
+export function hasCustomPhases(phases) {
+  if (!Array.isArray(phases) || !phases.length) return false;
+  if (phases.length > 1) return true;
+  const p = phases[0];
+  return p.gate !== "open" || Number(p.startAt || 0) > 0 || Number(p.endAt || 0) > 0 || Number(p.maxMints || 0) > 0 || Number(p.perWallet || 0) > 0;
+}
+
+export async function inscribeAllowlist(connection, burner, rawText, filename = "allowlist.txt") {
+  const { wallets, invalid, text } = parseWalletList(rawText);
+  if (invalid.length) throw new Error("invalid wallet address in allowlist: " + invalid[0]);
+  if (!wallets.length) throw new Error("allowlist must contain at least one wallet");
+  const { rootHex } = await buildMerkleTree(wallets);
+  const listSig = await writer.codeIn({ connection, signer: burner }, text, filename, 0, "text/plain");
+  return { root: rootHex, listSig, count: wallets.length };
+}
+
+// Build, admin-sign, send, and confirm one or more phase configuration txs.
+export async function submitAdminPhases({ connection, wallet, burner, collection, phases, ops, replaceDefault = false }) {
+  const admin = wallet.publicKey.toBase58();
+  const payer = burner ? burner.publicKey.toBase58() : admin;
+  const res = await call("/creator/phases-tx", {
+    collection,
+    admin,
+    payer,
+    replaceDefault,
+    ...(phases ? { phases } : {}),
+    ...(ops ? { ops } : {}),
+  });
+  if (res.status !== 200) throw new Error((res.json && res.json.error) || "could not build phase update (" + res.status + ")");
+  const encoded = Array.isArray(res.json.transactions) && res.json.transactions.length
+    ? res.json.transactions
+    : [res.json.transaction];
+  const sigs = [];
+  for (const b64 of encoded) {
+    const tx = Transaction.from(base64ToBytes(b64));
+    const signed = await wallet.signTransaction(tx);
+    if (burner) signed.partialSign(burner);
+    const sig = await connection.sendRawTransaction(signed.serialize());
+    if (!(await confirmOrCheck(connection, sig, signed.recentBlockhash, res.json.lastValidBlockHeight))) {
+      throw new Error("phase configuration transaction was not confirmed");
+    }
+    sigs.push(sig);
+  }
+  return sigs;
 }
 
 // One funding transfer covers: manifest inscription (the first write carries
@@ -181,14 +229,38 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
     saveProgress(slug, p);
   }
 
-  // 2. Fund once (manifest + collection.json + deploy tx + optional logo/banner).
+  // 2. Fund once (manifest + collection.json + deploy tx + optional logo/banner + allowlists).
+  const customPhases = hasCustomPhases(spec.phases);
   if (!p.deploySig && !p.funded) {
     stage("funding");
     let budget = await deployBudget(connection, burner, p);
     const extraImgs = (spec.logo ? 1 : 0) + (spec.banner ? 1 : 0);
     if (extraImgs) budget += extraImgs * estimateCost(Math.ceil((160 * 1024 * 4) / 3) + 128, { accountRent: 0 }).total;
+    if (customPhases) {
+      for (const ph of spec.phases) {
+        if (ph.gate === "merkle" && ph.walletText) {
+          const { text } = parseWalletList(ph.walletText);
+          budget += estimateCost(new TextEncoder().encode(text).length, { accountRent: 0 }).total;
+        }
+      }
+      budget += 1_000_000; // admin phase tx fees
+    }
     await topUp(connection, wallet, burner.publicKey, budget);
     p.funded = true; saveProgress(slug, p);
+  }
+
+  // 2b. Inscribe any Merkle allowlist wallet lists permanently on Solana so the
+  //     backend and anyone else can rebuild proofs straight from chain.
+  if (!p.deploySig && customPhases) {
+    p.phaseLists = p.phaseLists || {};
+    for (let i = 0; i < spec.phases.length; i++) {
+      const ph = spec.phases[i];
+      if (ph.gate === "merkle" && !p.phaseLists[i]) {
+        stage("phases_list", { index: i + 1 });
+        p.phaseLists[i] = await inscribeAllowlist(connection, burner, ph.walletText || "", `allowlist-phase-${i + 1}.txt`);
+        saveProgress(slug, p);
+      }
+    }
   }
 
   // 3. Inscribe the manifest.
@@ -248,6 +320,7 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
       wallet: who, burner: burnerPk, name: p.name, stagingId: p.stagingId, itemCount: p.itemCount,
       manifestSig: p.manifestSig, metaSig: p.metaSig, collection, registry: d.json.registry,
       deploySig, confirmed: false, lastValidBlockHeight: d.json.lastValidBlockHeight,
+      phaseLists: p.phaseLists || null, phasesDone: false,
     };
     if (!saveProgress(slug, p)) {
       throw new Error("Could not save the signed deployment. Free up browser storage and retry.");
@@ -284,6 +357,32 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
 
   // Older receipts kept the collection keypair instead of its address.
   collection ||= Keypair.fromSecretKey(Uint8Array.from(p.collectionSecret)).publicKey.toBase58();
+
+  // Configure custom on-chain phases (admin-signed by the creator's wallet).
+  if (customPhases && !p.phasesDone) {
+    stage("phases");
+    const lists = p.phaseLists || {};
+    const resolved = spec.phases.map((ph, i) => {
+      const base = {
+        price: Number(ph.price) || 0,
+        startAt: Number(ph.startAt) || 0,
+        endAt: Number(ph.endAt) || 0,
+        maxMints: Number(ph.maxMints) || 0,
+        perWallet: Number(ph.perWallet) || 0,
+        gate: ph.gate,
+      };
+      if (ph.gate === "merkle") {
+        const info = lists[i] || { root: ph.root, listSig: ph.listSig };
+        return { ...base, root: info.root, listSig: info.listSig };
+      }
+      if (ph.gate === "token") return { ...base, mint: ph.mint, minAmount: String(ph.minAmount || "1") };
+      if (ph.gate === "nft") return { ...base, collection: ph.collection };
+      return base;
+    });
+    await submitAdminPhases({ connection, wallet, burner, collection, phases: resolved, replaceDefault: true });
+    p.phasesDone = true;
+    saveProgress(slug, p);
+  }
 
   stage("finalize");
   const f = await call("/creator/finalize", { stagingId: p.stagingId, deploySig: p.deploySig });

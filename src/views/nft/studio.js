@@ -8,6 +8,7 @@ import { typeLabels } from "../../ui/tty.js";
 import { call, currencies } from "../../services/nft-backend.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
 import { deploy, pendingFinalizations } from "../../chain/nft-deploy.js";
+import { buildMerkleTree, isSolanaPubkey, parseWalletList } from "../../chain/merkle.js";
 import { fileToBitmap, bitmapToImageData, compositeImageData, compositeDataUrl } from "../../ui/image.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
 
@@ -19,6 +20,8 @@ const st = {
   handItems: [], selItem: 0,
   folderItems: null, folderReport: null, folderImport: 0, preserveOriginalWebp: false,
   priceSol: "0.01", royaltyPct: "5", sequential: false,
+  // Optional extra/gated mint phases configured in step 4 (empty = single public phase at priceSol).
+  phases: [],
   // Stock tokens offered to this visitor, each with its issuer (empty = SOL
   // only), and the chosen one: null prices the collection in SOL.
   stocks: [], currency: null,
@@ -28,7 +31,7 @@ const st = {
 export function open(root) {
   st.folderImport++; st.preserveOriginalWebp = false;
   st.step = 0; st.resumeSlug = null; st.error = null; st.result = null; st.deploying = false; st.generated = null; st.confirm = false;
-  st.currency = null;
+  st.currency = null; st.phases = [];
   currencies().then((list) => { st.stocks = list; if (st.step === 4) paint(root); });
   paint(root);
 }
@@ -319,8 +322,68 @@ function checkHtml() {
 }
 
 // ── step 4: mint settings ───────────────────────────────────────────────────
+const GATE_NAMES = { open: "Public", merkle: "Allowlist (Merkle)", token: "Token gate", nft: "NFT gate" };
+
+function phaseCardsHtml(unit) {
+  if (!st.phases.length) {
+    return `<div class="nf-opt"><div class="fl">Mint phases / whitelist</div><div class="cm">Single public phase at ${esc(st.priceSol || "0")} ${esc(unit)}. Add allowlist, token-gated, or NFT-gated phases below.</div><button type="button" class="btn2 ns_addphase" style="margin-top:8px;padding:6px 10px;font-size:14px">+ Add whitelist / gated phase</button></div>`;
+  }
+  return `
+    <div class="nf-opt span2">
+      <div class="nf-phhead">
+        <span class="fl" style="margin:0">Mint phases (${st.phases.length} / 8)</span>
+        ${st.phases.length < 8 ? '<button type="button" class="btn2 ns_addphase" style="padding:5px 10px;font-size:14px">+ Add phase</button>' : ""}
+      </div>
+      <div class="nf-phcards">
+        ${st.phases.map((p, idx) => {
+          const parsed = p.gate === "merkle" ? parseWalletList(p.walletText) : null;
+          return `
+            <div class="nf-phcard" data-pi="${idx}">
+              <div class="nf-phhead">
+                <span class="lab">Phase ${idx + 1} · ${esc(GATE_NAMES[p.gate] || p.gate)}</span>
+                <button type="button" class="btn2 ns_rmphase" data-pi="${idx}" style="padding:3px 8px;font-size:13px">Remove</button>
+              </div>
+              <div class="nf-phgrid">
+                <div><div class="fl">Gate</div>
+                  <select class="csel ns_pgate" data-pi="${idx}">
+                    <option value="merkle" ${p.gate === "merkle" ? "selected" : ""}>Allowlist (Merkle)</option>
+                    <option value="token" ${p.gate === "token" ? "selected" : ""}>Token gate (SPL / Token-2022)</option>
+                    <option value="nft" ${p.gate === "nft" ? "selected" : ""}>NFT gate (Core / TM)</option>
+                    <option value="open" ${p.gate === "open" ? "selected" : ""}>Public (Open)</option>
+                  </select>
+                </div>
+                <div><div class="fl">Price (${esc(unit)})</div><input class="inp ns_pprice" data-pi="${idx}" value="${esc(p.price)}"></div>
+                <div><div class="fl">Max mints (0 = all)</div><input class="inp ns_pmax" data-pi="${idx}" placeholder="0" value="${esc(p.maxMints)}"></div>
+                <div><div class="fl">Per wallet (0 = ∞)</div><input class="inp ns_ppw" data-pi="${idx}" placeholder="1" value="${esc(p.perWallet)}"></div>
+                <div><div class="fl">Starts (optional)</div><input class="inp ns_pstart" type="datetime-local" data-pi="${idx}" value="${esc(p.startAt)}"></div>
+                <div><div class="fl">Ends (optional)</div><input class="inp ns_pend" type="datetime-local" data-pi="${idx}" value="${esc(p.endAt)}"></div>
+              </div>
+              ${p.gate === "merkle" ? `
+                <div style="margin-top:8px">
+                  <div class="fl">Allowlist wallets (one per line or comma-separated; inscribed on Solana at deploy)</div>
+                  <textarea class="inp ns_pwallets" data-pi="${idx}" rows="3" placeholder="Paste Solana wallet addresses…">${esc(p.walletText)}</textarea>
+                  <div class="cm" style="margin-top:4px">${parsed.wallets.length} valid wallet${parsed.wallets.length === 1 ? "" : "s"}${parsed.invalid.length ? ` · <span style="color:var(--bad)">${parsed.invalid.length} invalid (${esc(parsed.invalid[0])})</span>` : ""}${p.rootPreview ? ` · root <code>${esc(p.rootPreview.slice(0, 14))}…</code>` : ""}</div>
+                </div>` : ""}
+              ${p.gate === "token" ? `
+                <div class="nf-phgrid" style="margin-top:8px">
+                  <div><div class="fl">Token mint address</div><input class="inp ns_pmint" data-pi="${idx}" placeholder="SPL or Token-2022 mint" value="${esc(p.mint)}"></div>
+                  <div><div class="fl">Min raw token units</div><input class="inp ns_pmin" data-pi="${idx}" placeholder="1000000" value="${esc(p.minAmount)}"></div>
+                </div>` : ""}
+              ${p.gate === "nft" ? `
+                <div style="margin-top:8px">
+                  <div class="fl">Required NFT collection address</div>
+                  <input class="inp ns_pcol" data-pi="${idx}" placeholder="Metaplex Core or Token Metadata collection" value="${esc(p.collection)}">
+                </div>` : ""}
+            </div>`;
+        }).join("")}
+      </div>
+      <div class="cm" style="margin-top:8px">Merkle wallet lists are inscribed on Solana at deploy so proofs verify straight from chain. Your wallet signs once to write custom phases on chain.</div>
+    </div>`;
+}
+
 function settingsHtml() {
   const n = (items() || []).length;
+  const unit = st.currency ? st.currency.symbol : "SOL";
   return `
     <div class="nf-form2">
       ${st.stocks.length ? `
@@ -328,15 +391,16 @@ function settingsHtml() {
       <div><div class="fl">Token</div><select class="csel ns-sel" id="ns_token" ${st.currency ? "" : "disabled"}>${st.currency
         ? st.stocks.filter((c) => c.issuer === st.currency.issuer).map((c) => `<option value="${esc(c.mint)}" ${c === st.currency ? "selected" : ""}>${esc(c.symbol)} · ${esc(c.name || c.symbol)}</option>`).join("")
         : "<option>SOL</option>"}</select></div>` : ""}
-      <div><div class="fl">Price (${st.currency ? esc(st.currency.symbol) : "SOL"})</div><input class="inp" id="ns_price" value="${esc(st.priceSol)}"></div>
+      <div><div class="fl">Price (${esc(unit)})</div><input class="inp" id="ns_price" value="${esc(st.priceSol)}"></div>
       <div><div class="fl">Supply</div><input class="inp" value="${n}" readonly></div>
       <div><div class="fl">Royalties (%)</div><input class="inp" id="ns_royalty" value="${esc(st.royaltyPct)}"></div>
       <div class="span2"><div class="fl">Payout wallet</div><input class="inp" value="${esc(shortAddr(addr()))} (you)" readonly></div>
     </div>
     <div class="nf-opts">
       <div class="nf-opt"><div class="fl">Assignment</div><div class="seg lab"><div class="${st.sequential ? "" : "on"} ns_assign" data-s="0">Random</div><div class="${st.sequential ? "on" : ""} ns_assign" data-s="1">Sequential</div></div></div>
-      <div class="nf-opt"><div class="fl">Allowlist phase</div><div class="cm">Mint lists arrive with the manage update. Until then every mint is public.</div></div>
+      ${st.phases.length ? "" : phaseCardsHtml(unit)}
       <div class="nf-opt"><div class="fl">Reveal</div><div class="cm">Instant. Each item is revealed the moment it is minted; delayed reveal is not offered here.</div></div>
+      ${st.phases.length ? phaseCardsHtml(unit) : ""}
     </div>
     <div class="cm" style="margin-top:10px">Platform fee is 5% of the price, paid by the minter on top. Minters also pay their own inscription (~0.0135 SOL). Nothing up front from you except the deploy fee.</div>
     ${st.currency ? `<div class="cm" style="margin-top:6px">Minted, listed and sold in ${esc(st.currency.symbol)} only · fixed at deploy. Minters need ${esc(st.currency.symbol)} (${esc(st.currency.issuer)}) in their wallet; the price goes straight to your wallet's ${esc(st.currency.symbol)} account.</div>` : ""}
@@ -431,6 +495,21 @@ function wire(root, modal) {
     if (st.step === 1) {
       if (!st.name.trim() || !st.symbol.trim() || st.slug.length < 3) { st.error = "name, symbol and a 3+ char handle are required"; return paint(root); }
       if (st.slugState === "taken") { st.error = 'the handle "' + st.slug + '" is taken'; return paint(root); }
+    }
+    if (st.step === 4 && st.phases.length) {
+      for (let i = 0; i < st.phases.length; i++) {
+        const p = st.phases[i];
+        if (p.gate === "merkle") {
+          const parsed = parseWalletList(p.walletText);
+          if (!parsed.wallets.length) { st.error = `Phase ${i + 1} allowlist needs at least one valid wallet`; return paint(root); }
+          if (parsed.invalid.length) { st.error = `Phase ${i + 1} has invalid wallet: ${parsed.invalid[0]}`; return paint(root); }
+        } else if (p.gate === "token") {
+          if (!isSolanaPubkey(p.mint)) { st.error = `Phase ${i + 1} needs a valid Solana token mint address`; return paint(root); }
+          if (!/^\d+$/.test(String(p.minAmount || "")) || BigInt(p.minAmount) <= 0n) { st.error = `Phase ${i + 1} minimum token amount must be > 0`; return paint(root); }
+        } else if (p.gate === "nft") {
+          if (!isSolanaPubkey(p.collection)) { st.error = `Phase ${i + 1} needs a valid Solana NFT collection address`; return paint(root); }
+        }
+      }
     }
     go(st.step + 1);
   }; });
@@ -530,6 +609,39 @@ function wire(root, modal) {
   on("#ns_price", (el) => { el.oninput = () => { st.priceSol = el.value; }; });
   on("#ns_royalty", (el) => { el.oninput = () => { st.royaltyPct = el.value; }; });
   all(".ns_assign", (el) => { el.onclick = () => { st.sequential = el.dataset.s === "1"; paint(root); }; });
+  all(".ns_addphase", (el) => { el.onclick = () => {
+    if (st.phases.length >= 8) return;
+    if (!st.phases.length) {
+      // Seed with a Whitelist phase + the default Public phase so creators immediately get WL -> Public.
+      st.phases.push(
+        { gate: "merkle", price: "0", maxMints: "", perWallet: "1", startAt: "", endAt: "", walletText: "", rootPreview: "", mint: "", minAmount: "1", collection: "" },
+        { gate: "open", price: st.priceSol || "0.01", maxMints: "", perWallet: "", startAt: "", endAt: "", walletText: "", rootPreview: "", mint: "", minAmount: "1", collection: "" },
+      );
+    } else {
+      st.phases.push({ gate: "open", price: st.priceSol || "0.01", maxMints: "", perWallet: "", startAt: "", endAt: "", walletText: "", rootPreview: "", mint: "", minAmount: "1", collection: "" });
+    }
+    paint(root);
+  }; });
+  all(".ns_rmphase", (el) => { el.onclick = () => { st.phases.splice(Number(el.dataset.pi), 1); paint(root); }; });
+  all(".ns_pgate", (el) => { el.onchange = () => { st.phases[Number(el.dataset.pi)].gate = el.value; paint(root); }; });
+  all(".ns_pprice", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].price = el.value; }; });
+  all(".ns_pmax", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].maxMints = el.value; }; });
+  all(".ns_ppw", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].perWallet = el.value; }; });
+  all(".ns_pstart", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].startAt = el.value; }; });
+  all(".ns_pend", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].endAt = el.value; }; });
+  all(".ns_pmint", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].mint = el.value.trim(); }; });
+  all(".ns_pmin", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].minAmount = el.value.trim(); }; });
+  all(".ns_pcol", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].collection = el.value.trim(); }; });
+  all(".ns_pwallets", (el) => { el.oninput = () => {
+    const idx = Number(el.dataset.pi);
+    const p = st.phases[idx];
+    p.walletText = el.value;
+    const { wallets } = parseWalletList(el.value);
+    if (!wallets.length) { p.rootPreview = ""; return; }
+    buildMerkleTree(wallets).then(({ rootHex }) => {
+      if (st.phases[idx] === p && p.walletText === el.value) { p.rootPreview = rootHex; }
+    }).catch(() => {});
+  }; });
 
   // step 5
   all(".ns_resume", (el) => { el.onclick = () => { st.resumeSlug = el.dataset.slug; runDeploy(root); }; });
@@ -635,13 +747,15 @@ const STAGES = {
   compress: (x) => [2 + Math.round((x.done / x.total) * 38), "compressing " + x.done + " / " + x.total, false],
   stage: (x) => [4 + Math.round((x.done / x.total) * 38), "uploading " + x.done + " / " + x.total + " to Arweave", false],
   funding: () => [46, "approve the funding transfer in your wallet…", false],
-  manifest: () => [52, "manifest inscribed on Solana", true],
+  phases_list: (x) => [50, "allowlist #" + (x.index || 1) + " inscribed on Solana", true],
+  manifest: () => [54, "manifest inscribed on Solana", true],
   logo: () => [66, "logo inscribed", true],
   banner: () => [70, "banner inscribed", true],
   collection: () => [74, "collection.json inscribed", true],
-  deploy: () => [85, "submitting collection + registry transaction", true],
-  confirm: () => [90, "checking deployment confirmation", false],
-  finalize: () => [95, "finalizing collection", true],
+  deploy: () => [83, "submitting collection + registry transaction", true],
+  confirm: () => [88, "checking deployment confirmation", false],
+  phases: () => [92, "approve mint phases on chain in your wallet…", true],
+  finalize: () => [96, "finalizing collection", true],
 };
 
 async function runDeploy(root) {
@@ -666,14 +780,28 @@ async function runDeploy(root) {
   try {
     const connection = rpcConnect();
     const burner = await ensureBurner();
+    const decimals = st.currency ? st.currency.decimals : 9;
+    const toUnix = (v) => (v ? Math.floor(new Date(v).getTime() / 1000) : 0);
     const spec = st.resumeSlug ? { slug: st.resumeSlug } : {
       slug: st.slug, name: st.name.trim(), symbol: st.symbol.trim(), description: st.description.trim(),
       // Raw units of the chosen currency.
-      price: Math.round(parseFloat(st.priceSol || "0") * 10 ** (st.currency ? st.currency.decimals : 9)) || 0,
+      price: Math.round(parseFloat(st.priceSol || "0") * 10 ** decimals) || 0,
       currency: st.currency ? st.currency.mint : "SOL",
       royaltyBps: Math.round(parseFloat(st.royaltyPct || "0") * 100) || 0,
       sequential: st.sequential,
       preserveOriginalWebp: st.producer === "folder" && st.preserveOriginalWebp,
+      phases: st.phases.map((p) => ({
+        gate: p.gate,
+        price: Math.round(parseFloat(p.price || "0") * 10 ** decimals) || 0,
+        maxMints: parseInt(p.maxMints || "0", 10) || 0,
+        perWallet: parseInt(p.perWallet || "0", 10) || 0,
+        startAt: toUnix(p.startAt),
+        endAt: toUnix(p.endAt),
+        walletText: p.walletText,
+        mint: p.mint,
+        minAmount: p.minAmount,
+        collection: p.collection,
+      })),
       logo: st.logoBitmap ? () => bitmapToImageData(st.logoBitmap) : null,
       banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024, { pad: false }) : null,
     };
