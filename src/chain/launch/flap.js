@@ -1,9 +1,12 @@
 // Flap.sh launcher and bonding-curve adapter (BNB Smart Chain, chainId 56).
-// Calls Flap Portal v5.29.0 directly from the connected wallet: newTokenV7
-// deploys Standard Token V3 (vanity suffix 8888), newTokenV6 deploys Tax
-// Token V3 (vanity suffix 7777). Every contract address below is verified live
-// on BSC mainnet.
+// Calls Flap Portal v5.29.0 and VaultPortal v1.19.0 directly from the connected
+// wallet: newTokenV7 deploys Standard Token V3 (vanity suffix 8888), newTokenV6
+// deploys Tax Token V3 (vanity suffix 7777), and VaultPortal.newTokenV6WithVault
+// deploys Tax Token V3 paired with a verified FlapXVault / Gift Vault V2 for an
+// X @handle in a single atomic transaction. Every contract address below is
+// verified live on BSC mainnet.
 import {
+  AbiCoder,
   Contract,
   Interface,
   ZeroAddress,
@@ -28,6 +31,11 @@ export const VAULT_PORTAL = "0x90497450f2a706f1951b5bdda52B4E5d16f34C06";
 export const POOL_LAUNCH_PORTAL = "0x000042108465206185A077Edc3F3fd2b49060000";
 export const STANDARD_IMPL = "0x88881b6f03090462a969eC7f48385744Eeb63333";
 export const TAX_IMPL = "0x024f18294970B5c76c0691b87f138A0317156422";
+export const FLAP_X_VAULT_FACTORY = "0x025549F52B03cF36f9e1a337c02d3AA7Af66ab32";
+export const GIFT_TAX_VAULT_FACTORY_V2 = "0xFb7ccc4Fd09Da5b7016A18d51e227Af4ABE53f44";
+export const GIFT_V4_VAULT_FACTORY_V2 = "0x6909aD1822Ece349CDDAb98E6F62EeeD9fAa2e10";
+export const SPLIT_VAULT_FACTORY = "0xfab75Dc774cB9B38b91749B8833360B46a52345F";
+export const MAGIC_DIVIDEND_SELF = "0xfEEDFEEDfeEDFEedFEEdFEEDFeEdfEEdFeEdFEEd";
 export const IQ_CODEIN_BSC = "0x88af59e58C7E5DcbE7cc12972B90cff3fEEF7223";
 
 export const FLAP_CONTRACTS = {
@@ -36,8 +44,13 @@ export const FLAP_CONTRACTS = {
   poolLaunchPortal: POOL_LAUNCH_PORTAL,
   standardTokenV3Impl: STANDARD_IMPL,
   taxTokenV3Impl: TAX_IMPL,
+  flapXVaultFactory: FLAP_X_VAULT_FACTORY,
+  giftTaxVaultFactoryV2: GIFT_TAX_VAULT_FACTORY_V2,
+  giftV4VaultFactoryV2: GIFT_V4_VAULT_FACTORY_V2,
+  splitVaultFactory: SPLIT_VAULT_FACTORY,
   taxTokenHelper: "0x53841c73217735F37BC1775538b03b23feFD8346",
   swapRegistry: "0x644A8f560138418bAD4EdEFC7c17878a3c2fBEB6",
+  magicDividendSelf: MAGIC_DIVIDEND_SELF,
   iqCodeInBsc: IQ_CODEIN_BSC,
 };
 
@@ -61,6 +74,10 @@ export const DEX_ID = { PANCAKESWAP: 0 };
 export const TOKEN_VERSION = { TAX_V3: 6, STANDARD_V3: 7 };
 export const TOKEN_STATUS = { INVALID: 0, TRADABLE: 1, IN_DUEL: 2, KILLED: 3, DEX: 4 };
 export const FEE_TYPE = { NONE: 0, MARKETING_OR_VAULT: 1, DIVIDEND: 2, DEFLATION: 3, LP_BPS: 4 };
+export const GIFT_FALLBACK = { SNOWBALL: "snowball", DIVIDEND: "dividend" };
+export const GIFT_V2_TAX_PRESETS_BPS = [100, 200, 300];
+export const MAX_TAX_DURATION_SEC = 100n * 365n * 86400n;
+export const MAX_ANTI_FARMER_DURATION_SEC = 365n * 86400n;
 
 export const PORTAL_ABI = [
   "function version() view returns (string)",
@@ -84,6 +101,30 @@ export const PORTAL_ABI = [
   "error TokenNotTradable(address token)",
 ];
 
+export const VAULT_PORTAL_ABI = [
+  "function version() view returns (string)",
+  "function PORTAL() view returns (address)",
+  "function newTokenV6WithVault((string name,string symbol,string meta,uint8 dexThresh,bytes32 salt,uint8 migratorType,address quoteToken,uint256 quoteAmt,bytes permitData,bytes32 extensionID,bytes extensionData,uint8 dexId,uint8 lpFeeProfile,uint16 buyTaxRate,uint16 sellTaxRate,uint64 taxDuration,uint64 antiFarmerDuration,uint16 mktBps,uint16 deflationBps,uint16 dividendBps,uint16 lpBps,uint256 minimumShareBalance,address dividendToken,address commissionReceiver,uint8 tokenVersion,address vaultFactory,bytes vaultData) params) payable returns (address token)",
+  "function getVault(address taxToken) view returns ((address vault,address vaultFactory,string description,bool isOfficial,uint8 riskLevel) info)",
+  "function tryGetVault(address taxToken) view returns (bool found, (address vault,address vaultFactory,string description,bool isOfficial,uint8 riskLevel) info)",
+  "event FlapTaxVaultTokenCreated(address indexed token, address indexed vault, address indexed vaultFactory)",
+  "error FeatureDisabled()",
+  "error InvalidFeeConfig()",
+  "error UnsupportedQuoteToken(address quoteToken)",
+  "error VanityAddressRequirementNotMet(address predicted)",
+  "error InvalidTaxDistribution()",
+  "error MinimumShareBalanceTooLow()",
+  "error EmptyXHandle()",
+];
+
+export const GIFT_VAULT_ABI = [
+  "function xHandle() view returns (string)",
+  "function description() view returns (string)",
+  "function state() view returns (uint8)",
+  "function streamingTarget() view returns (address)",
+  "function timeoutPeriod() view returns (uint256)",
+];
+
 export const TOKEN_ABI = [
   "function name() view returns (string)",
   "function symbol() view returns (string)",
@@ -96,11 +137,23 @@ export const TOKEN_ABI = [
 ];
 
 export const portalInterface = new Interface(PORTAL_ABI);
+export const vaultPortalInterface = new Interface(VAULT_PORTAL_ABI);
 export const tokenInterface = new Interface(TOKEN_ABI);
 
+const abiCoder = AbiCoder.defaultAbiCoder();
 const MIN_SHARE_BALANCE = parseEther("10000");
 
 export function getModeSpec(mode = "standard-v3") {
+  if (mode === "tax-v3-vault") {
+    return {
+      mode: "tax-v3-vault",
+      tokenImpl: TAX_IMPL,
+      suffix: "7777",
+      tokenVersion: TOKEN_VERSION.TAX_V3,
+      migratorType: MIGRATOR.V2,
+      entryPoint: "newTokenV6WithVault",
+    };
+  }
   if (mode === "tax-v3") {
     return {
       mode: "tax-v3",
@@ -119,6 +172,31 @@ export function getModeSpec(mode = "standard-v3") {
     migratorType: MIGRATOR.PCS_INFINITY_CL,
     entryPoint: "newTokenV7",
   };
+}
+
+// Normalize and validate an X handle for FlapXVault / Gift Vault V2 (must be lowercase).
+export function normalizeXHandle(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, "");
+  s = s.replace(/^@+/, "");
+  s = s.split(/[/?#]/)[0].trim().toLowerCase();
+  if (!s) throw new Error("X @handle is required for FlapXVault");
+  if (!/^[a-z0-9_]{1,15}$/.test(s)) {
+    throw new Error("X @handle must be 1 to 15 letters, numbers, or underscores");
+  }
+  return s;
+}
+
+// ABI-encode FlapXVault / GiftVaultV2 VaultData struct: struct VaultData { string xHandle; }.
+// Because the struct contains a dynamic field, Solidity encodes it as a tuple "(string)".
+export function encodeFlapXVaultData(xHandle) {
+  const clean = normalizeXHandle(xHandle);
+  return abiCoder.encode(["(string)"], [[clean]]);
+}
+
+// Resolve the verified official BSC mainnet Gift Vault factory for a fallback mode.
+export function getGiftVaultFactory(fallback = GIFT_FALLBACK.SNOWBALL) {
+  return fallback === GIFT_FALLBACK.DIVIDEND ? GIFT_TAX_VAULT_FACTORY_V2 : FLAP_X_VAULT_FACTORY;
 }
 
 // EIP-1167 minimal proxy creation bytecode deployed by Portal via CREATE2.
@@ -216,7 +294,25 @@ export function parseBnbInput(buy = "0") {
   return parseEther(raw);
 }
 
-// Validate launch parameters against Portal v5.29.0 rules before signing.
+function isVaultLaunch(opts) {
+  return Boolean(opts && (opts.mode === "tax-v3-vault" || opts.xHandle || opts.vaultFactory));
+}
+
+function resolveVaultConfig(opts) {
+  const factory = opts.vaultFactory
+    ? getAddress(opts.vaultFactory)
+    : getGiftVaultFactory(opts.giftFallback || GIFT_FALLBACK.SNOWBALL);
+  const vaultData = opts.vaultData != null
+    ? String(opts.vaultData)
+    : encodeFlapXVaultData(opts.xHandle);
+  return { factory, vaultData };
+}
+
+function isValidTaxRate(rate) {
+  return Number.isInteger(rate) && (rate === 0 || (rate >= 100 && rate <= 1000));
+}
+
+// Validate launch parameters against Portal v5.29.0 and VaultPortal v1.19.0 rules before signing.
 export function validateLaunchOptions(opts) {
   if (!opts || !String(opts.name || "").trim()) throw new Error("name is required");
   if (!String(opts.symbol || "").trim()) throw new Error("symbol is required");
@@ -225,27 +321,62 @@ export function validateLaunchOptions(opts) {
   if (quoteAmtWei < 0n) throw new Error("opening buy cannot be negative");
 
   const mode = opts.mode || "standard-v3";
-  const saltCheck = validateVanitySalt(opts.salt, mode, opts.portalAddress || PORTAL);
+  const isTax = mode === "tax-v3" || mode === "tax-v3-vault";
+  const saltCheck = validateVanitySalt(opts.salt, isTax ? "tax-v3" : "standard-v3", opts.portalAddress || PORTAL);
   if (!saltCheck.valid) {
     throw new Error("vanity salt invalid for " + mode + ": predicted " + saltCheck.predictedToken + " does not end with " + saltCheck.expectedSuffix);
   }
 
-  if (mode === "tax-v3") {
+  if (isTax) {
     const buyTax = opts.buyTaxRateBps ?? 300;
     const sellTax = opts.sellTaxRateBps ?? 300;
-    if (buyTax < 100 || buyTax > 1000 || sellTax < 100 || sellTax > 1000) {
-      throw new Error("tax V3 buy/sell tax rates must be between 100 and 1000 bps (1% to 10%)");
+    if (!isValidTaxRate(buyTax) || !isValidTaxRate(sellTax) || (buyTax === 0 && sellTax === 0)) {
+      throw new Error("tax V3 buy/sell tax rates must be 0% or between 100 and 1000 bps (1% to 10%), with at least one non-zero");
+    }
+    const taxDuration = BigInt(opts.taxDurationSec ?? 365n * 86400n);
+    const antiFarmer = BigInt(opts.antiFarmerDurationSec ?? 3600n);
+    if (taxDuration < 0n || taxDuration > MAX_TAX_DURATION_SEC) {
+      throw new Error("taxDurationSec must be between 0 and 100 years");
+    }
+    if (antiFarmer < 0n || antiFarmer > MAX_ANTI_FARMER_DURATION_SEC) {
+      throw new Error("antiFarmerDurationSec must be between 0 and 365 days");
     }
     const mkt = opts.mktBps ?? 5000;
     const defl = opts.deflationBps ?? 0;
     const div = opts.dividendBps ?? 5000;
     const lp = opts.lpBps ?? 0;
+    for (const [k, v] of [["mktBps", mkt], ["deflationBps", defl], ["dividendBps", div], ["lpBps", lp]]) {
+      if (!Number.isInteger(v) || v < 0 || v > 10_000) throw new Error(k + " must be an integer between 0 and 10000");
+    }
     if (mkt + defl + div + lp !== 10_000) {
       throw new Error("tax split must sum to 10000 bps (got " + (mkt + defl + div + lp) + ")");
     }
-    const minShare = opts.minimumShareBalanceWei ?? MIN_SHARE_BALANCE;
-    if (div > 0 && BigInt(minShare) < MIN_SHARE_BALANCE) {
+    const minShare = div > 0 ? BigInt(opts.minimumShareBalanceWei ?? MIN_SHARE_BALANCE) : 0n;
+    if (div > 0 && minShare < MIN_SHARE_BALANCE) {
       throw new Error("minimumShareBalance must be at least 10,000 tokens when dividendBps > 0");
+    }
+
+    if (isVaultLaunch(opts)) {
+      if (mkt <= 0) throw new Error("vault launch requires recipient/vault split (mktBps) > 0");
+      const { factory } = resolveVaultConfig(opts);
+      const quoteToken = opts.quoteToken ? getAddress(opts.quoteToken) : ZeroAddress;
+      if (factory.toLowerCase() === GIFT_TAX_VAULT_FACTORY_V2.toLowerCase()) {
+        if (quoteToken !== ZeroAddress) {
+          throw new Error("Gift Vault V2 (dividend fallback) requires native BNB quote token");
+        }
+        if (buyTax !== sellTax || !GIFT_V2_TAX_PRESETS_BPS.includes(buyTax)) {
+          throw new Error("Gift Vault V2 (dividend fallback) requires matching 1%, 2%, or 3% buy and sell tax");
+        }
+        if (div !== 0) {
+          throw new Error("Gift Vault V2 (dividend fallback) manages holder dividends itself; set dividendBps to 0");
+        }
+        if (opts.dividendToken && getAddress(opts.dividendToken) !== ZeroAddress) {
+          throw new Error("Gift Vault V2 (dividend fallback) requires default native dividend token");
+        }
+      }
+    } else {
+      const beneficiary = opts.beneficiary ? getAddress(opts.beneficiary) : ZeroAddress;
+      if (beneficiary === ZeroAddress) throw new Error("tax V3 launch requires a non-zero beneficiary wallet");
     }
   } else {
     const minShare = opts.minimumShareBalanceWei ?? MIN_SHARE_BALANCE;
@@ -255,20 +386,27 @@ export function validateLaunchOptions(opts) {
   }
 }
 
-// Build an unsigned ethers v6 TransactionRequest for Portal.newTokenV7 (standard-v3)
-// or Portal.newTokenV6 (tax-v3).
+// Build an unsigned ethers v6 TransactionRequest for:
+// - Portal.newTokenV7 (standard-v3, 8888)
+// - Portal.newTokenV6 (tax-v3 direct beneficiary, 7777)
+// - VaultPortal.newTokenV6WithVault (tax-v3 with FlapXVault / Gift Vault V2, 7777)
 export function buildNewTokenTx(opts) {
   validateLaunchOptions(opts);
   const mode = opts.mode || "standard-v3";
+  const isTax = mode === "tax-v3" || mode === "tax-v3-vault";
   const portal = getAddress(opts.portalAddress || PORTAL);
   const quoteToken = opts.quoteToken ? getAddress(opts.quoteToken) : ZeroAddress;
   const quoteAmtWei = BigInt(opts.quoteAmtWei ?? 0n);
   const value = quoteToken === ZeroAddress ? quoteAmtWei : 0n;
 
-  if (mode === "tax-v3") {
-    const beneficiary = opts.beneficiary ? getAddress(opts.beneficiary) : ZeroAddress;
-    if (beneficiary === ZeroAddress) throw new Error("tax V3 launch requires a non-zero beneficiary wallet");
-    const params = {
+  if (isTax) {
+    const mktBps = opts.mktBps ?? 5000;
+    const deflationBps = opts.deflationBps ?? 0;
+    const dividendBps = opts.dividendBps ?? 5000;
+    const lpBps = opts.lpBps ?? 0;
+    const minimumShareBalance = dividendBps > 0 ? BigInt(opts.minimumShareBalanceWei ?? MIN_SHARE_BALANCE) : 0n;
+    const dividendToken = dividendBps > 0 && opts.dividendToken ? getAddress(opts.dividendToken) : quoteToken;
+    const commonTax = {
       name: String(opts.name).trim(),
       symbol: String(opts.symbol).trim().toUpperCase(),
       meta: String(opts.meta).trim(),
@@ -277,7 +415,6 @@ export function buildNewTokenTx(opts) {
       migratorType: MIGRATOR.V2,
       quoteToken,
       quoteAmt: quoteAmtWei,
-      beneficiary,
       permitData: "0x",
       extensionID: ZeroHash,
       extensionData: "0x",
@@ -287,18 +424,40 @@ export function buildNewTokenTx(opts) {
       sellTaxRate: opts.sellTaxRateBps ?? 300,
       taxDuration: BigInt(opts.taxDurationSec ?? 365n * 86400n),
       antiFarmerDuration: BigInt(opts.antiFarmerDurationSec ?? 3600n),
-      mktBps: opts.mktBps ?? 5000,
-      deflationBps: opts.deflationBps ?? 0,
-      dividendBps: opts.dividendBps ?? 5000,
-      lpBps: opts.lpBps ?? 0,
-      minimumShareBalance: BigInt(opts.minimumShareBalanceWei ?? MIN_SHARE_BALANCE),
-      dividendToken: opts.dividendToken ? getAddress(opts.dividendToken) : quoteToken,
+      mktBps,
+      deflationBps,
+      dividendBps,
+      lpBps,
+      minimumShareBalance,
+      dividendToken,
       commissionReceiver: opts.commissionReceiver ? getAddress(opts.commissionReceiver) : ZeroAddress,
       tokenVersion: TOKEN_VERSION.TAX_V3,
     };
+
+    if (isVaultLaunch(opts)) {
+      const vaultPortal = getAddress(opts.vaultPortalAddress || VAULT_PORTAL);
+      const { factory, vaultData } = resolveVaultConfig(opts);
+      const paramsWithVault = {
+        ...commonTax,
+        vaultFactory: factory,
+        vaultData,
+      };
+      return {
+        to: vaultPortal,
+        data: vaultPortalInterface.encodeFunctionData("newTokenV6WithVault", [paramsWithVault]),
+        value,
+        chainId: BSC_CHAIN_ID,
+      };
+    }
+
+    const beneficiary = getAddress(opts.beneficiary);
+    const paramsV6 = {
+      ...commonTax,
+      beneficiary,
+    };
     return {
       to: portal,
-      data: portalInterface.encodeFunctionData("newTokenV6", [params]),
+      data: portalInterface.encodeFunctionData("newTokenV6", [paramsV6]),
       value,
       chainId: BSC_CHAIN_ID,
     };
@@ -351,14 +510,22 @@ export function buildNewTokenTx(opts) {
   };
 }
 
-// Decode a Portal revert error if ethers returned revert data.
+// Decode a Portal or VaultPortal revert error if ethers returned revert data.
 export function decodePortalError(err) {
   const data = err && (err.data || (err.info && err.info.error && err.info.error.data));
   if (typeof data === "string" && data.startsWith("0x") && data.length >= 10) {
-    try {
-      const parsed = portalInterface.parseError(data);
-      if (parsed) return parsed.name + (parsed.args.length ? "(" + parsed.args.join(", ") + ")" : "");
-    } catch (e) { /* fall through */ }
+    if (data.slice(0, 10).toLowerCase() === "0x08c379a0") {
+      try {
+        const [reason] = abiCoder.decode(["string"], "0x" + data.slice(10));
+        if (reason) return String(reason);
+      } catch (e) { /* fall through */ }
+    }
+    for (const iface of [portalInterface, vaultPortalInterface]) {
+      try {
+        const parsed = iface.parseError(data);
+        if (parsed) return parsed.name + (parsed.args.length ? "(" + parsed.args.join(", ") + ")" : "");
+      } catch (e) { /* fall through */ }
+    }
   }
   return String((err && (err.shortMessage || err.reason || err.message)) || err);
 }
@@ -384,11 +551,26 @@ export function buildFlapMetaJson({
   };
 }
 
-// Optional Flap IPFS pin helper (GraphQL multipart upload to funcs.flap.sh).
-// Returns the raw IPFS CID string when reachable, or null when skipped/blocked.
+// Convert a browser data:image/... URL into a Blob without network requests.
+export function dataUrlToBlob(dataUrl) {
+  const raw = String(dataUrl || "");
+  const match = /^data:([^;,]+);base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+  if (!match) return null;
+  const mime = match[1];
+  const bin = atob(match[2]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+// Official Flap IPFS pin helper (GraphQL multipart upload to funcs.flap.sh).
+// Matches docs.flap.sh MetadataInput schema exactly so flap.sh indexes the
+// token image, description, website, X, and Telegram links cleanly.
 export async function pinFlapIpfs({
-  imageBlob, imageName = "token.png", name, symbol, description = "",
-  website = "", twitter = "", telegram = "", creator = ZeroAddress, fetchImpl = fetch,
+  imageBlob, imageName = "image.png", description = "",
+  website = "", twitter = "", telegram = "", creator = ZeroAddress,
+  github = null, youtube = null, debox = null, aveCommunity = null,
+  fetchImpl = fetch,
 }) {
   if (!imageBlob) return null;
   const form = new FormData();
@@ -398,12 +580,16 @@ export async function pinFlapIpfs({
     variables: {
       file: null,
       meta: {
-        name: String(name || "").trim(),
-        symbol: String(symbol || "").trim().toUpperCase(),
-        description: String(description || "").trim(),
         website: website || null,
         twitter: twitter || null,
         telegram: telegram || null,
+        github: github || null,
+        youtube: youtube || null,
+        debox: debox || null,
+        ave_community: aveCommunity || null,
+        buy: null,
+        sell: null,
+        description: String(description || "").trim(),
         creator: creator || ZeroAddress,
       },
     },
@@ -413,46 +599,103 @@ export async function pinFlapIpfs({
   const res = await fetchImpl(FLAP_IPFS_UPLOAD, { method: "POST", body: form, signal: AbortSignal.timeout(12000) });
   if (!res.ok) return null;
   const body = await res.json();
-  return (body && body.data && body.data.create) || null;
+  const cid = body && body.data && body.data.create;
+  return typeof cid === "string" && cid.trim() ? cid.trim() : null;
 }
 
-// Returns { token, txHash, salt, mode }. Mirrors launchOnPons and launchOnPump.
+// Attempt to mirror token metadata + image to Flap's IPFS endpoint so the coin
+// renders on both inscribe.codes and flap.sh. Always falls back cleanly to the
+// permanent IQ BSC gateway URL without failing the launch.
+export async function mirrorFlapMetadata({
+  imageBlob = null, imageUrl = "", imageName = "image.png",
+  description = "", website = "", twitter = "", telegram = "", creator = ZeroAddress,
+  fallbackMetaUri = "", fetchImpl = fetch,
+}) {
+  let blob = imageBlob;
+  if (!blob && imageUrl) {
+    try {
+      const res = await fetchImpl(imageUrl, { signal: AbortSignal.timeout(8000) });
+      if (res && res.ok) {
+        const fetched = await res.blob();
+        if (fetched && fetched.size > 0) blob = fetched;
+      }
+    } catch (e) { /* fall back cleanly */ }
+  }
+  if (!blob) {
+    return {
+      meta: fallbackMetaUri,
+      ipfsCid: null,
+      mirrored: false,
+      notice: "Flap IPFS mirror skipped (no image blob); using permanent IQ BSC metadata URL.",
+    };
+  }
+  try {
+    const ext = blob.type === "image/webp" ? "webp" : blob.type === "image/jpeg" ? "jpg" : "png";
+    const cid = await pinFlapIpfs({
+      imageBlob: blob,
+      imageName: imageName || ("image." + ext),
+      description,
+      website,
+      twitter,
+      telegram,
+      creator,
+      fetchImpl,
+    });
+    if (cid) {
+      return { meta: cid, ipfsCid: cid, mirrored: true, notice: "" };
+    }
+  } catch (e) { /* fall back cleanly */ }
+  return {
+    meta: fallbackMetaUri,
+    ipfsCid: null,
+    mirrored: false,
+    notice: "Flap IPFS mirror unavailable; using permanent IQ BSC metadata URL.",
+  };
+}
+
+// Returns { token, txHash, salt, mode, vault, vaultFactory }. Mirrors launchOnPons and launchOnPump.
 // checkOnly: mines salt, builds calldata, and eth_calls it before opening the wallet.
 export async function launchOnFlap({
   signer, mode = "standard-v3", name, symbol, meta, buy = "0", salt,
-  beneficiary, buyTaxRateBps, sellTaxRateBps, mktBps, deflationBps, dividendBps, lpBps,
-  minimumShareBalanceWei, dividendToken, commissionReceiver, portalAddress = PORTAL,
+  beneficiary, buyTaxRateBps, sellTaxRateBps, taxDurationSec, antiFarmerDurationSec,
+  mktBps, deflationBps, dividendBps, lpBps, minimumShareBalanceWei, dividendToken,
+  commissionReceiver, xHandle, giftFallback = GIFT_FALLBACK.SNOWBALL, vaultFactory, vaultData,
+  portalAddress = PORTAL, vaultPortalAddress = VAULT_PORTAL,
   checkOnly = false, onStep = () => {},
 }) {
   if (!signer) throw new Error("connect the wallet first");
   if (!name || !symbol) throw new Error("name and symbol are required");
   const quoteAmtWei = typeof buy === "bigint" ? buy : parseBnbInput(buy);
-  const spec = getModeSpec(mode);
+  const useVault = mode === "tax-v3-vault" || Boolean(xHandle) || Boolean(vaultFactory);
+  const effectiveMode = useVault ? "tax-v3-vault" : mode;
+  const spec = getModeSpec(effectiveMode);
   const from = await signer.getAddress();
 
   let usedSalt = salt;
   let predictedToken;
   if (!usedSalt) {
     onStep("mining " + spec.suffix + " vanity address");
-    const mined = await mineVanitySaltAsync(mode, { portal: portalAddress });
+    const mined = await mineVanitySaltAsync(effectiveMode, { portal: portalAddress });
     usedSalt = mined.salt;
     predictedToken = mined.predictedToken;
   } else {
-    const check = validateVanitySalt(usedSalt, mode, portalAddress);
+    const check = validateVanitySalt(usedSalt, effectiveMode, portalAddress);
     if (!check.valid) throw new Error("vanity salt does not end with " + spec.suffix);
     predictedToken = check.predictedToken;
   }
 
   const txReq = buildNewTokenTx({
-    mode,
+    mode: effectiveMode,
     name,
     symbol,
     meta,
     salt: usedSalt,
     quoteAmtWei,
-    beneficiary: beneficiary || from,
+    beneficiary: useVault ? undefined : (beneficiary || from),
     buyTaxRateBps,
     sellTaxRateBps,
+    taxDurationSec,
+    antiFarmerDurationSec,
     mktBps,
     deflationBps,
     dividendBps,
@@ -460,14 +703,19 @@ export async function launchOnFlap({
     minimumShareBalanceWei,
     dividendToken,
     commissionReceiver,
+    xHandle,
+    giftFallback,
+    vaultFactory,
+    vaultData,
     portalAddress,
+    vaultPortalAddress,
   });
 
   if (checkOnly) {
     onStep("checking the launch before your wallet opens");
     try {
       await signer.provider.call({ to: txReq.to, data: txReq.data, value: txReq.value, from });
-      return { token: predictedToken, salt: usedSalt, mode };
+      return { token: predictedToken, salt: usedSalt, mode: effectiveMode };
     } catch (e) {
       const wouldFail = decodePortalError(e);
       throw Object.assign(new Error("this launch would fail, so nothing was sent: " + wouldFail), { wouldFail });
@@ -482,16 +730,31 @@ export async function launchOnFlap({
   if (!receipt || receipt.status !== 1) throw new Error("Flap launch transaction reverted: " + (receipt ? receipt.hash : tx.hash));
 
   const portalLower = getAddress(portalAddress).toLowerCase();
+  const vaultPortalLower = getAddress(vaultPortalAddress).toLowerCase();
+  let token = null;
+  let vault = null;
+  let deployedFactory = null;
+
   for (const log of receipt.logs) {
-    if (log.address.toLowerCase() !== portalLower) continue;
-    try {
-      const parsed = portalInterface.parseLog(log);
-      if (parsed && parsed.name === "TokenCreated") {
-        return { token: getAddress(parsed.args.token), txHash: receipt.hash, salt: usedSalt, mode };
-      }
-    } catch (e) { /* skip unrelated log */ }
+    const logAddr = log.address.toLowerCase();
+    if (logAddr === portalLower) {
+      try {
+        const parsed = portalInterface.parseLog(log);
+        if (parsed && parsed.name === "TokenCreated") token = getAddress(parsed.args.token);
+      } catch (e) { /* skip unrelated log */ }
+    } else if (logAddr === vaultPortalLower) {
+      try {
+        const parsed = vaultPortalInterface.parseLog(log);
+        if (parsed && parsed.name === "FlapTaxVaultTokenCreated") {
+          token = token || getAddress(parsed.args.token);
+          vault = getAddress(parsed.args.vault);
+          deployedFactory = getAddress(parsed.args.vaultFactory);
+        }
+      } catch (e) { /* skip unrelated log */ }
+    }
   }
-  throw new Error("launch landed but no TokenCreated event was found: " + receipt.hash);
+  if (!token) throw new Error("launch landed but no TokenCreated event was found: " + receipt.hash);
+  return { token, txHash: receipt.hash, salt: usedSalt, mode: effectiveMode, vault, vaultFactory: deployedFactory };
 }
 
 export function applySlippageBps(expectedOutputWei, slippageBps = 200) {
@@ -564,6 +827,20 @@ export async function readPortalInfo(provider, portalAddress = PORTAL) {
     version: String(version),
     saltLockFeeWei: BigInt(saltLockFeeWei),
     saltLockFeeBnb: formatEther(saltLockFeeWei),
+  };
+}
+
+export async function readTokenVault(provider, tokenAddress, vaultPortalAddress = VAULT_PORTAL) {
+  const vp = new Contract(getAddress(vaultPortalAddress), VAULT_PORTAL_ABI, provider);
+  const [found, info] = await vp.tryGetVault(getAddress(tokenAddress));
+  if (!found) return { found: false, vault: ZeroAddress, vaultFactory: ZeroAddress, description: "", isOfficial: false, riskLevel: 0 };
+  return {
+    found: true,
+    vault: getAddress(info.vault ?? info[0]),
+    vaultFactory: getAddress(info.vaultFactory ?? info[1]),
+    description: String(info.description ?? info[2] ?? ""),
+    isOfficial: Boolean(info.isOfficial ?? info[3]),
+    riskLevel: Number(info.riskLevel ?? info[4] ?? 0),
   };
 }
 

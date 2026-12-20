@@ -181,13 +181,17 @@ img { display: block; }
 .tk-new { margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 400 16px/1.4 "Jersey 15", monospace; color: var(--ink2); }
 .tk-new > b { border: 1px solid var(--cta); color: var(--cta); font: 400 9px/1.6 "Silkscreen", monospace; padding: 1px 6px; }
 .tk-list-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
-.tk-flap-box { border-bottom: 1px solid var(--line); padding: 14px 16px; background: var(--panel); }
+.tk-curve-drawer { margin-top: 12px; border: 1px solid var(--acc); padding: 12px 14px; background: var(--panel); }
 .tk-flap-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
 .tk-flap-bar { height: 10px; border: 1px solid var(--acc); padding: 2px; margin-top: 6px; background: var(--bg); }
 .tk-flap-bar > div { height: 100%; background: var(--acc); }
 .tk-flap-slips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tk-flap-tax { margin-top: 10px; border: 1px solid var(--line); padding: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 10px; }
+.tk-split4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
+.tk-split4 > div { min-width: 0; }
 @media (max-width: 760px) {
   .tk-flap-grid { grid-template-columns: 1fr; }
+  .tk-split4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 #tk_cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); gap: 12px; padding: 14px; }
 #tk_cards > * { min-width: 0; }

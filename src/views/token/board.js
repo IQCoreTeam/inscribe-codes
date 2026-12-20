@@ -57,9 +57,24 @@ const st = {
   // inscription that holds the mp4.
   // Its poster is staged as the coin's image; see videoSrc().
   video: null,
-  name: "", symbol: "", desc: "", buy: "", xlink: "",
-  flap: { mode: "standard-v3", buyTax: 3, sellTax: 3, mktPct: 50 },
-  flapTrade: { side: "buy", token: "", amount: "0.05", slippageBps: 200, loading: false, live: null, status: "", error: "" },
+  name: "", symbol: "", desc: "", buy: "", xlink: "", website: "", tglink: "",
+  flap: {
+    mode: "standard-v3",
+    buyTax: 3,
+    sellTax: 3,
+    recipientType: "self",
+    beneficiary: "",
+    xHandle: "",
+    giftFallback: "snowball",
+    mktPct: 50,
+    divPct: 50,
+    burnPct: 0,
+    lpPct: 0,
+    taxDays: 365,
+    antiFarmerSec: 3600,
+    dividendMode: "bnb",
+  },
+  flapTrade: { open: false, side: "buy", token: "", amount: "0.05", slippageBps: 200, loading: false, live: null, status: "", error: "" },
   // pair: the mint the coin trades against ("" = the chain's own currency).
   // offered: the stock tokens this visitor may see (empty where they are not
   // offered); pairs: those of them pump accepts as a pair right now.
@@ -102,7 +117,6 @@ ${nav("token")}
       <button class="cta" id="tk_open" style="flex:0 0 auto">&rarr; Launch a token</button>
     </div>
     <div id="tk_tip" style="display:flex;justify-content:space-between;gap:12px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--line)"><span class="sm">Click any token to see its chart.</span><span class="sm lnk" id="tk_tipx" style="padding:0 4px">x</span></div>
-    <div id="tk_flap_panel" class="tk-flap-box" hidden></div>
     <div class="tk-list-head"><span class="sm">Recent launches</span><span style="display:flex;gap:12px;align-items:baseline"><span class="sm tk-chart-hint">click a card for the chart</span><select class="csel" id="tk_filter" hidden style="padding:4px 32px 4px 10px"></select></span></div>
     <div id="tk_cards" class="ttyrows">${skeleton(6, "tk")}</div>
     <p class="sm" style="margin:0;padding:10px 14px;border-top:1px solid var(--line)">Tokens launched from the feed, biggest first. Prices refresh every 30 seconds when available.</p>
@@ -200,16 +214,10 @@ async function loadPairs(root) {
   if (st.open && st.phase === "form") paintModal(root);
 }
 
-// The hero's pair / venue line and the pair filter above the cards.
+// The hero's pair line and the pair filter above the cards.
 function paintPairUi(root) {
   const line = root.querySelector("#tk_new"), filter = root.querySelector("#tk_filter");
   if (!line || !filter) return;
-  if (st.chain === "bsc") {
-    line.hidden = false;
-    line.innerHTML = '<b>BSC · FLAP</b><span>Flap Portal v5.29 · CREATE2 8888 (Standard V3) or 7777 (Tax V3) · CDPV2 curve -> PancakeSwap</span>';
-    filter.hidden = true;
-    return;
-  }
   const on = st.chain === "solana" && st.offered.length > 0;
   line.hidden = !(on && st.pairs.length);
   if (!line.hidden) line.innerHTML = `<b>NEW</b><span>Trade it against SOL, or against a tokenized stock.</span>${st.pairs.slice(0, 3).map((u) => tickerChip(u)).join("")}<span class="sm">${st.pairs.length > 3 ? "+ more, " : ""}with ${esc(st.pairs[0].issuer)}</span>`;
@@ -236,7 +244,6 @@ function paintChainNav(root) {
     </select>`;
     slot.querySelector("#tk_chain").onchange = (e) => switchChain(root, e.target.value);
   }
-  paintFlapPanel(root);
 }
 
 function switchChain(root, chain) {
@@ -247,6 +254,7 @@ function switchChain(root, chain) {
   st.sol.mine = null; st.hood.mine = null; st.bsc.mine = null;
   st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
   st.error = null; st.wouldFail = null; st.metaDone = null;
+  st.flapTrade.open = false; st.flapTrade.live = null; st.flapTrade.token = "";
   try {
     history.replaceState(history.state, "", chain === "solana" ? "?view=token" : "?view=token&chain=" + chain);
   } catch (e) {}
@@ -257,7 +265,7 @@ function switchChain(root, chain) {
       return connectEvm({ silent: true, network: net }).then((a) => {
         if (chain === "bsc") st.bsc.address = a;
         else st.hood.address = a;
-        if (root.isConnected && st.chain === chain) { paintWalletPill(root); paintFlapPanel(root); }
+        if (root.isConnected && st.chain === chain) { paintWalletPill(root); paintCurveDrawer(root); }
       });
     }).catch(() => {});
   }
@@ -277,7 +285,7 @@ async function wireWallet(root) {
     if (st.chain === "solana") st.sol.wallet = await connectSolana();
     else if (st.chain === "bsc") st.bsc.address = await connectBsc();
     else st.hood.address = await connectHood();
-    paintWalletPill(root); paintModal(root); paintFlapPanel(root);
+    paintWalletPill(root); paintModal(root); paintCurveDrawer(root);
   };
   st.disconnectWallet = async () => {
     if (st.chain === "solana") { await sol.disconnect(); st.sol.wallet = null; st.sol.burner = null; st.sol.mine = null; }
@@ -287,7 +295,7 @@ async function wireWallet(root) {
       st.hood.address = null; st.hood.mine = null;
       st.bsc.address = null; st.bsc.mine = null;
     }
-    paintWalletPill(root); paintModal(root); paintFlapPanel(root);
+    paintWalletPill(root); paintModal(root); paintCurveDrawer(root);
   };
   // The wallet may have been disconnected on another page since this one last showed.
   if (st.sol.wallet !== sol.current()) { st.sol.wallet = sol.current(); st.sol.burner = null; st.sol.mine = null; }
@@ -299,7 +307,7 @@ async function wireWallet(root) {
     if (initNet === "bsc") st.bsc.address = a;
     else st.hood.address = a;
     paintWalletPill(root);
-    paintFlapPanel(root);
+    paintCurveDrawer(root);
   }).catch(() => {}));
 }
 
@@ -390,6 +398,10 @@ function openChart(root, mint) {
   const p = st.priced[mint] || {};
   const chain = ch();
   const modal = root.querySelector("#tk_modal");
+  st.flapTrade = {
+    open: false, side: "buy", token: mint, amount: "0.05",
+    slippageBps: st.flapTrade.slippageBps || 200, loading: false, live: null, status: "", error: "",
+  };
   modal.innerHTML = `
 <div class="tk_backdrop" style="position:fixed;inset:0;z-index:30;background:rgba(0,0,0,.88);display:flex;align-items:flex-start;justify-content:center;padding:26px 16px;overflow:auto">
   <div class="win" style="width:1120px;max-width:100%;background:var(--bg)">
@@ -401,23 +413,26 @@ function openChart(root, mint) {
           : `<div style="height:480px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:0 20px;text-align:center;border:1px dashed rgba(63,210,79,.3)"><span class="cm" style="color:var(--cta)">Chart unavailable</span><span class="cm">Open ${esc(chain.venue)} to view this token.</span></div>`}
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;align-items:center">
           <a class="cta" style="font-size:16px;padding:8px 14px" href="${esc(tradeUrl(chain.market, mint))}" target="_blank" rel="noopener">${tradeLabel(chain.market)}</a>
-          ${chain.market === "bsc" ? `<span class="btn2 tk_curve_load" style="font-size:16px" data-mint="${esc(mint)}">TRADE ON CURVE</span><a class="btn2" style="font-size:16px" href="https://bscscan.com/token/${esc(mint)}" target="_blank" rel="noopener">BSCSCAN</a>` : ""}
+          ${chain.market === "bsc" ? `<span class="btn2 tk_curve_toggle" style="font-size:16px">TRADE ON CURVE</span><a class="btn2" style="font-size:16px" href="https://bscscan.com/token/${esc(mint)}" target="_blank" rel="noopener">BSCSCAN</a>` : ""}
           ${p.url ? `<a class="btn2" style="font-size:16px" href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.siteLabel || "CHART SITE")}</a>` : ""}
           <span class="btn2 tk_copy" style="font-size:16px" data-copy="${esc(mint)}">COPY MINT</span>
           <span class="btn2 tk_close" style="font-size:16px;margin-left:auto">BACK TO LIST</span>
         </div>
+        ${chain.market === "bsc" ? `<div id="tk_curve_drawer" class="tk-curve-drawer" hidden></div>` : ""}
       </section>
     </div>
   </div>
 </div>`;
   wireModalClose(modal);
   for (const b of modal.querySelectorAll(".tk_copy")) b.onclick = () => copyText(b, b.dataset.copy);
-  const curveBtn = modal.querySelector(".tk_curve_load");
+  const curveBtn = modal.querySelector(".tk_curve_toggle");
   if (curveBtn) curveBtn.onclick = () => {
-    st.open = false; modal.innerHTML = "";
-    st.flapTrade.token = curveBtn.dataset.mint;
-    st.flapTrade.error = ""; st.flapTrade.status = "";
-    void refreshFlapQuote(root);
+    st.flapTrade.open = !st.flapTrade.open;
+    st.flapTrade.error = "";
+    st.flapTrade.status = "";
+    curveBtn.textContent = st.flapTrade.open ? "HIDE CURVE" : "TRADE ON CURVE";
+    paintCurveDrawer(root);
+    if (st.flapTrade.open) void refreshFlapQuote(root);
   };
   typeLabels(modal);
   loadInfo(modal, c, p, chain);
@@ -464,7 +479,7 @@ function infoHtml(c, p, chain, info) {
     : "https://iqlabs.dev/?menu=" + (chain.market === "solana" ? "codein" : "hoodin") + "&post=" + sig;
   const metaLink = (sig) => (chain.market === "bsc" ? dataUrl(sig, "bsc") : metaUrl(sig));
   const u = pairOf(c);
-  const kvRows = [...(u || !c.pair ? [["pair", "$" + (c.symbol || "?") + " / " + (u ? u.symbol : chain.base), null]] : []), ...(u ? [["quote", u.symbol + (u.issuer ? " (" + u.issuer + ")" : ""), null]] : []), ["mint", c.mint, null], ...info.attributes.map(([k, v]) => [k, v, k === "inscription tx" ? viewer(v) : k === "metadata inscription" ? metaLink(v) : null])]
+  const kvRows = [...(u || !c.pair ? [["pair", "$" + (c.symbol || "?") + " / " + (u ? u.symbol : chain.base), null]] : []), ...(u ? [["quote", u.symbol + (u.issuer ? " (" + u.issuer + ")" : ""), null]] : []), ["mint", c.mint, null], ...info.attributes.map(([k, v]) => [k, v, k === "inscription tx" ? viewer(v) : k === "metadata inscription" ? metaLink(v) : k === "gift vault" ? "https://bscscan.com/address/" + v : null])]
     .filter(([, v]) => v != null && v !== "")
     .map(([k, v, href]) => href
       ? `<a class="tk_link" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(v)}"><span class="lab">${esc(k)}</span><span>${esc(v)} ↗</span></a>`
@@ -507,10 +522,14 @@ async function hoodInfo(c) {
   return { ...t, attributes: [["inscription tx", c.src]] };
 }
 
-// BNB Smart Chain: Flap Portal holds live curve state and token holds metaURI.
+// BNB Smart Chain: Flap Portal holds live curve state, VaultPortal holds gift vault info, and token holds metaURI.
 async function bscInfo(c) {
   const [{ readProvider }, flap, { formatEther }] = await Promise.all([import("../../chain/evm.js"), loadFlapMod(), import("ethers")]);
-  const t = await flap.readFlapToken(readProvider("bsc"), c.mint);
+  const provider = readProvider("bsc");
+  const [t, vaultInfo] = await Promise.all([
+    flap.readFlapToken(provider, c.mint),
+    flap.readTokenVault(provider, c.mint).catch(() => null),
+  ]);
   const m = t.metaURI ? await flap.fetchFlapMetadata(t.metaURI) : null;
   const attributes = [];
   if (t.state) {
@@ -525,6 +544,10 @@ async function bscInfo(c) {
       attributes.push(["tax (buy/sell)", (Number(s.buyTaxRate) / 100) + "% / " + (Number(s.sellTaxRate) / 100) + "%"]);
     }
   }
+  if (vaultInfo && vaultInfo.found) {
+    attributes.push(["gift vault", vaultInfo.vault]);
+    if (vaultInfo.description) attributes.push(["vault info", vaultInfo.description]);
+  }
   if (c.src) attributes.push(["inscription tx", c.src]);
   if (c.meta) attributes.push(["metadata inscription", c.meta]);
   return {
@@ -536,7 +559,7 @@ async function bscInfo(c) {
   };
 }
 
-// -- Flap bonding curve + swap panel (BSC tab) -------------------------------
+// -- Flap bonding curve trade drawer (attached to launched BSC coin chart) ---
 const fmtTokens = (n) => {
   if (!Number.isFinite(n) || n <= 0) return "0";
   if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
@@ -544,8 +567,7 @@ const fmtTokens = (n) => {
   return n.toFixed(2);
 };
 
-// Pure inline CDPV2 preview so the BSC panel renders immediately even before
-// ethers finishes loading from the CDN.
+// Pure inline CDPV2 preview so estimates paint instantly before ethers loads.
 function previewCurve(side, amt, taxBps = 0) {
   if (flapMod) {
     return side === "sell"
@@ -568,21 +590,20 @@ function previewCurve(side, amt, taxBps = 0) {
   return { outputAmount: out, minOutputAmount: out * slip, graduationPctAfter: Math.min(100, (Math.max(0, total - nx) / thresh) * 100) };
 }
 
-function paintFlapPanel(root) {
-  const el = root.querySelector("#tk_flap_panel");
+function paintCurveDrawer(root) {
+  const el = root.querySelector("#tk_curve_drawer");
   if (!el || !root.isConnected) return;
-  if (st.chain !== "bsc") { el.hidden = true; el.innerHTML = ""; return; }
-  el.hidden = false;
-  if (!flapMod) loadFlapMod().then(() => { if (root.isConnected && st.chain === "bsc") paintFlapPanel(root); }).catch(() => {});
-
   const tr = st.flapTrade;
+  if (st.chain !== "bsc" || !tr.open || !tr.token) { el.hidden = true; el.innerHTML = ""; return; }
+  el.hidden = false;
+  if (!flapMod) loadFlapMod().then(() => { if (root.isConnected && tr.open) paintCurveDrawer(root); }).catch(() => {});
+
   const live = tr.live;
   const amtNum = Number(tr.amount) || 0;
-  const prev = live ? null : previewCurve(tr.side, amtNum);
   const sym = (live && live.symbol) || "TOKEN";
   const isBuy = tr.side === "buy";
 
-  let outLabel = "-", minLabel = "-", statusLabel = "CDPV2 curve preview (r=6.14 BNB)", gradPct = 0, feeLabel = "1.25% curve";
+  let outLabel = "-", minLabel = "-", statusLabel = tr.loading ? "Loading curve state..." : "Flap Portal v5.29", gradPct = 0, feeLabel = "1.25% curve";
   if (live && live.state) {
     const s = live.state;
     const statusMap = (flapMod && flapMod.STATUS_LABELS) || { 0: "Invalid", 1: "Tradable", 2: "In Duel", 3: "Killed", 4: "Graduated (DEX)" };
@@ -595,10 +616,6 @@ function paintFlapPanel(root) {
       outLabel = live.quotedOutText + " " + (isBuy ? sym : "BNB");
       minLabel = live.minOutText + " " + (isBuy ? sym : "BNB");
     }
-  } else if (prev) {
-    outLabel = isBuy ? fmtTokens(prev.outputAmount) + " TOKEN" : prev.outputAmount.toFixed(6) + " BNB";
-    minLabel = isBuy ? fmtTokens(prev.minOutputAmount) + " TOKEN" : prev.minOutputAmount.toFixed(6) + " BNB";
-    gradPct = prev.graduationPctAfter || 0;
   }
 
   const connected = !!st.bsc.address;
@@ -606,12 +623,11 @@ function paintFlapPanel(root) {
   const btnText = !connected
     ? "Connect BNB wallet"
     : tr.loading ? "Working..."
-    : !(live && live.address) ? "Load a Flap token to swap"
     : (isBuy ? "Buy $" + sym + " on Flap" : "Sell $" + sym + " for BNB");
 
   el.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap">
-      <span class="sm" style="color:var(--acc)">FLAP BONDING CURVE · BSC PORTAL v5.29</span>
+      <span class="sm" style="color:var(--acc)">FLAP BONDING CURVE · ${esc(shortAddr(tr.token))}</span>
       <a class="sm" href="https://bscscan.com/address/0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0" target="_blank" rel="noopener">Portal 0xe2cE...9De0 &nearr;</a>
     </div>
     <div class="tk-flap-grid">
@@ -619,13 +635,6 @@ function paintFlapPanel(root) {
         <div class="seg" id="tk_fside">
           <div class="${isBuy ? "on" : ""}" data-side="buy">Buy (BNB &rarr; Token)</div>
           <div class="${!isBuy ? "on" : ""}" data-side="sell">Sell (Token &rarr; BNB)</div>
-        </div>
-        <div>
-          <div class="sm" style="margin-bottom:4px">Flap BSC token address (optional for curve preview)</div>
-          <div style="display:flex;gap:8px">
-            <input id="tk_ftok" class="inp" value="${esc(tr.token)}" placeholder="0x...8888 or 0x...7777" style="flex:1;min-width:0">
-            <button type="button" class="btn2" id="tk_fload" style="padding:7px 12px;font-size:16px">Load</button>
-          </div>
         </div>
         <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
           <div style="flex:1 1 160px;min-width:0">
@@ -662,34 +671,19 @@ function paintFlapPanel(root) {
       tr.side = b.dataset.side;
       tr.amount = tr.side === "buy" ? "0.05" : "1000000";
       tr.error = ""; tr.status = "";
-      if (tr.live && tr.live.address) void refreshFlapQuote(root);
-      else paintFlapPanel(root);
+      void refreshFlapQuote(root);
     };
   }
-  const tokInp = el.querySelector("#tk_ftok");
-  if (tokInp) {
-    tokInp.oninput = () => { tr.token = tokInp.value.trim(); if (!tr.token) { tr.live = null; tr.error = ""; paintFlapPanel(root); } };
-    tokInp.onkeydown = (e) => { if (e.key === "Enter") void refreshFlapQuote(root); };
-  }
-  const loadBtn = el.querySelector("#tk_fload");
-  if (loadBtn) loadBtn.onclick = () => void refreshFlapQuote(root);
   const amtInp = el.querySelector("#tk_famt");
   if (amtInp) amtInp.oninput = () => {
     tr.amount = amtInp.value.trim();
     tr.error = "";
-    if (tr.live && tr.live.address) void refreshFlapQuote(root);
-    else {
-      const p = previewCurve(tr.side, Number(tr.amount) || 0);
-      const outEl = el.querySelector("#tk_fout"), minEl = el.querySelector("#tk_fmin");
-      if (outEl) outEl.textContent = tr.side === "buy" ? fmtTokens(p.outputAmount) + " TOKEN" : p.outputAmount.toFixed(6) + " BNB";
-      if (minEl) minEl.textContent = tr.side === "buy" ? fmtTokens(p.minOutputAmount) + " TOKEN" : p.minOutputAmount.toFixed(6) + " BNB";
-    }
+    void refreshFlapQuote(root);
   };
   for (const s of el.querySelectorAll(".tk_fslip")) {
     s.onclick = () => {
       tr.slippageBps = Number(s.dataset.bps);
-      if (tr.live && tr.live.address) void refreshFlapQuote(root);
-      else paintFlapPanel(root);
+      void refreshFlapQuote(root);
     };
   }
   const execBtn = el.querySelector("#tk_fexec");
@@ -703,11 +697,11 @@ let flapQuoteSeq = 0;
 async function refreshFlapQuote(root, { keepStatus = false } = {}) {
   const tr = st.flapTrade;
   const addr = String(tr.token || "").trim();
-  if (!addr) { tr.live = null; tr.error = ""; paintFlapPanel(root); return; }
-  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) { tr.error = "enter a valid 0x BSC token address"; paintFlapPanel(root); return; }
+  if (!addr || !tr.open) { tr.live = null; tr.error = ""; paintCurveDrawer(root); return; }
+  if (!/^0x[0-9a-fA-F]{40}$/.test(addr)) { tr.error = "invalid BSC token address"; paintCurveDrawer(root); return; }
   const seq = ++flapQuoteSeq;
   tr.loading = true; tr.error = ""; if (!keepStatus) tr.status = "";
-  paintFlapPanel(root);
+  paintCurveDrawer(root);
   try {
     const [{ readProvider }, flap, { quoteFlapTrade }, { formatEther, parseUnits }] = await Promise.all([
       import("../../chain/evm.js"), loadFlapMod(), import("../../chain/trade.js"), import("ethers"),
@@ -739,7 +733,7 @@ async function refreshFlapQuote(root, { keepStatus = false } = {}) {
     if (seq !== flapQuoteSeq) return;
     tr.error = String((e && (e.shortMessage || e.message)) || e);
   } finally {
-    if (seq === flapQuoteSeq) { tr.loading = false; paintFlapPanel(root); }
+    if (seq === flapQuoteSeq) { tr.loading = false; paintCurveDrawer(root); }
   }
 }
 
@@ -747,7 +741,7 @@ async function executeFlapSwap(root) {
   const tr = st.flapTrade;
   if (!tr.live || !tr.live.address) return;
   tr.loading = true; tr.error = ""; tr.status = "preparing swap...";
-  paintFlapPanel(root);
+  paintCurveDrawer(root);
   try {
     const [{ evmSigner }, flap, { sendFlapTrade }, { parseUnits }] = await Promise.all([
       import("../../chain/evm.js"), loadFlapMod(), import("../../chain/trade.js"), import("ethers"),
@@ -763,17 +757,17 @@ async function executeFlapSwap(root) {
       tokenAddress: tr.live.address,
       amountWei,
       slippageBps: tr.slippageBps,
-      onStep: (label) => { tr.status = esc(label); paintFlapPanel(root); },
+      onStep: (label) => { tr.status = esc(label); paintCurveDrawer(root); },
     });
     tr.status = 'Swap confirmed: <a href="https://bscscan.com/tx/' + esc(out.txHash) + '" target="_blank" rel="noopener">' + esc(shortAddr(out.txHash)) + " &nearr;</a>";
     tr.loading = false;
-    paintFlapPanel(root);
+    paintCurveDrawer(root);
     void refreshFlapQuote(root, { keepStatus: true });
   } catch (e) {
     tr.loading = false;
     tr.error = flapMod ? flapMod.decodePortalError(e) : String((e && e.message) || e);
     tr.status = "";
-    paintFlapPanel(root);
+    paintCurveDrawer(root);
   }
 }
 
@@ -956,7 +950,6 @@ function menuHtml() {
     <div id="tk_est">${st.tab === "pick" ? "" : detailsHtml()}</div>
     ${st.error ? `<div class="sm" style="margin-top:10px;color:var(--bad)">${esc(st.error)}</div>` : ""}
     <button id="tk_go" class="cta" style="width:100%;margin-top:14px;text-align:center" ${ready || !walletAddr() ? "" : "disabled"}>${goLabel}</button>
-    ${st.chain === "bsc" ? `<div class="sm" style="margin-top:8px;text-align:center"><span class="lnk" id="tk_preview_flap">Preview Flap V3 launch form (step 2) &rarr;</span></div>` : ""}
     ${st.picked ? `<div class="sm" style="margin-top:8px;text-align:center">Using ${esc(st.picked.kind)} inscription ${esc(shortAddr(st.picked.__txSignature))} · <span class="lnk" id="tk_clearpick">upload a new one instead</span></div>` : ""}`;
 }
 
@@ -979,14 +972,19 @@ function feesHtml() {
     rows = [["IQ launch fee", IQ_FEE_SOL + " SOL"], ["opening buy", (buy || 0) + " " + esc(unit) + usd],
       ["total", u ? "~" + (IQ_FEE_SOL + NETWORK_SOL).toFixed(3) + " SOL + " + buy + " " + esc(unit) : "~" + (IQ_FEE_SOL + NETWORK_SOL + buy).toFixed(3) + " SOL"]];
   } else if (st.chain === "bsc") {
-    const isTax = st.flap.mode === "tax-v3";
+    const f = st.flap;
+    const isTax = f.mode === "tax-v3";
+    const isGift = isTax && f.recipientType === "xhandle";
     const suffix = isTax ? "7777" : "8888";
-    const buyTaxBps = isTax ? Math.round((Number(st.flap.buyTax) || 3) * 100) : 0;
+    const buyTaxBps = isTax ? Math.round((Number(f.buyTax) || 0) * 100) : 0;
     const prev = buy > 0 ? previewCurve("buy", buy, buyTaxBps) : null;
+    const routeLabel = isGift
+      ? "VaultPortal v1.19 · Gift Vault (" + (f.giftFallback === "dividend" ? "V2 dividends" : "V1 snowball") + ")"
+      : "Flap Portal v5.29 (CREATE2 ..." + suffix + ")";
     rows = [
-      ["portal", "Flap v5.29 (CREATE2 ..." + suffix + ")"],
+      ["portal", routeLabel],
       ["opening buy", buy + " BNB" + (prev ? " (est. " + fmtTokens(prev.outputAmount) + " $" + esc(st.symbol || "TOKEN") + ")" : "")],
-      ["metadata inscription", "~0.00050 BNB"],
+      ["metadata inscription", "~0.00050 BNB (+ Flap IPFS mirror)"],
       ["total", "~" + (buy + 0.0005).toFixed(5) + " BNB + gas"],
     ];
   } else {
@@ -994,17 +992,60 @@ function feesHtml() {
   }
   return rows.map(([k, v], i) => `<div class="kv" style="padding:6px 12px"><span${i === rows.length - 1 ? ' style="color:var(--ink)"' : ""}>${k}</span><span style="color:var(--acc)">${v}</span></div>`).join("");
 }
-const launchLabel = () => {
-  if (st.wouldFail) return "Check again";
-  if (st.chain === "bsc" && !st.srcSig) return "Complete step 1 (inscribe) to launch";
-  return "Launch on " + ch().venue + (picked() ? " · $" + (st.symbol || "TOKEN") + " / " + picked().symbol : "");
-};
+const launchLabel = () => (st.wouldFail ? "Check again" : "Launch on " + ch().venue + (picked() ? " · $" + (st.symbol || "TOKEN") + " / " + picked().symbol : ""));
 const pairNote = () => (picked() ? "$" + esc(st.symbol || "TOKEN") + " is priced and traded in " + esc(picked().symbol) + ", on the curve and after it graduates. " : "") + "The pair can't be changed after launch.";
+
+function flapSplitTotal() {
+  const f = st.flap;
+  return Math.round((Number(f.mktPct) || 0) + (Number(f.divPct) || 0) + (Number(f.burnPct) || 0) + (Number(f.lpPct) || 0));
+}
+
+function flapSplitSummaryHtml() {
+  const f = st.flap;
+  const total = flapSplitTotal();
+  const ok = total === 100 && (f.recipientType !== "xhandle" || Number(f.mktPct) > 0);
+  const msg = total !== 100
+    ? "Total: " + total + "% (must equal 100%)"
+    : (f.recipientType === "xhandle" && Number(f.mktPct) <= 0 ? "Vault % must be > 0%" : "Total: 100%");
+  return `<span style="color:${ok ? "var(--acc)" : "var(--bad)"}">${esc(msg)}</span>`;
+}
+
+function validateBscForm() {
+  const f = st.flap;
+  if (f.mode !== "tax-v3") return null;
+  const isGift = f.recipientType === "xhandle";
+  const isGiftV2 = isGift && f.giftFallback === "dividend";
+  const buyBps = Math.round((Number(f.buyTax) || 0) * 100);
+  const sellBps = Math.round((Number(f.sellTax) || 0) * 100);
+  const validRate = (r) => r === 0 || (r >= 100 && r <= 1000);
+  if (!validRate(buyBps) || !validRate(sellBps) || (buyBps === 0 && sellBps === 0)) {
+    return "Buy and sell tax must each be 0% or 1% to 10%, with at least one >= 1%.";
+  }
+  const total = flapSplitTotal();
+  if (total !== 100) return "Tax split must total exactly 100% (currently " + total + "%).";
+  if (f.recipientType === "wallet" && !/^0x[0-9a-fA-F]{40}$/.test(String(f.beneficiary || "").trim())) {
+    return "Enter a valid 0x beneficiary wallet address.";
+  }
+  if (isGift) {
+    const clean = String(f.xHandle || "").trim().replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, "").replace(/^@+/, "").split(/[/?#]/)[0].trim().toLowerCase();
+    if (!/^[a-z0-9_]{1,15}$/.test(clean)) return "Enter a valid X @handle (1 to 15 letters, numbers, or underscores).";
+    if (!(Number(f.mktPct) > 0)) return "Gift Vault launches require Vault % greater than 0%.";
+    if (isGiftV2) {
+      if (buyBps !== sellBps || ![100, 200, 300].includes(buyBps)) return "Gift Vault V2 (holder dividend fallback) requires matching 1%, 2%, or 3% tax.";
+      if (Number(f.divPct) !== 0) return "Gift Vault V2 manages holder dividends itself; set Dividends % to 0%.";
+    }
+  }
+  return null;
+}
 
 function formHtml() {
   const u = picked(), sol = st.chain === "solana", bsc = st.chain === "bsc";
-  const isTax = bsc && st.flap.mode === "tax-v3";
+  const f = st.flap;
+  const isTax = bsc && f.mode === "tax-v3";
+  const isGift = isTax && f.recipientType === "xhandle";
+  const isGiftV2 = isGift && f.giftFallback === "dividend";
   const field = "width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:18px;padding:9px 10px";
+  const smField = "width:100%;box-sizing:border-box;background:var(--panel2);color:var(--acc);border:1px solid var(--line);font:inherit;font-size:16px;padding:7px 9px";
   return `
     <div class="big" data-tty>Step 2 of 2: name it and launch</div>
     <div class="tk_row" style="display:flex;gap:10px;margin-top:14px">
@@ -1019,12 +1060,81 @@ function formHtml() {
         <div class="${!isTax ? "on" : ""}" data-mode="standard-v3">Standard V3 (8888 · 0% tax)</div>
         <div class="${isTax ? "on" : ""}" data-mode="tax-v3">Tax V3 (7777 · custom tax)</div>
       </div>
-      ${isTax ? `<div class="tk_row" style="display:flex;gap:10px;margin-top:10px">
-        <div style="flex:1"><div class="sm">Buy tax (1-10%)</div><input id="tk_btax" type="number" min="1" max="10" step="0.5" value="${esc(st.flap.buyTax)}" style="${field}"></div>
-        <div style="flex:1"><div class="sm">Sell tax (1-10%)</div><input id="tk_stax" type="number" min="1" max="10" step="0.5" value="${esc(st.flap.sellTax)}" style="${field}"></div>
-        <div style="flex:1"><div class="sm">Marketing split (0-100%)</div><input id="tk_mkt" type="number" min="0" max="100" step="5" value="${esc(st.flap.mktPct)}" style="${field}"></div>
-      </div>
-      <div class="sm" id="tk_mkt_div" style="margin-top:6px">Tax split: ${esc(st.flap.mktPct)}% marketing wallet, ${esc(Math.max(0, 100 - Number(st.flap.mktPct)))}% holder dividends (min 10,000 tokens).</div>` : ""}
+      ${isTax ? `<div class="tk-flap-tax">
+        <div>
+          <div class="sm" style="margin-bottom:4px">Fee recipient</div>
+          <div class="seg" id="tk_frecip">
+            <div class="${f.recipientType === "self" ? "on" : ""}" data-recip="self">My wallet</div>
+            <div class="${f.recipientType === "wallet" ? "on" : ""}" data-recip="wallet">Another wallet</div>
+            <div class="${f.recipientType === "xhandle" ? "on" : ""}" data-recip="xhandle">X @handle (Gift Vault)</div>
+          </div>
+        </div>
+        ${f.recipientType === "wallet" ? `<div>
+          <div class="sm" style="margin-bottom:4px">Beneficiary wallet (0x...)</div>
+          <input id="tk_fben" value="${esc(f.beneficiary)}" placeholder="0x..." style="${smField}">
+        </div>` : ""}
+        ${isGift ? `<div class="tk_row" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+          <div style="flex:1 1 180px">
+            <div class="sm" style="margin-bottom:4px">Gift owner X @handle</div>
+            <input id="tk_fxhandle" value="${esc(f.xHandle)}" placeholder="@handle" style="${smField}">
+          </div>
+          <div style="flex:1 1 220px">
+            <div class="sm" style="margin-bottom:4px">7-day unclaimed fallback</div>
+            <div class="seg" id="tk_ffallback">
+              <div class="${f.giftFallback === "snowball" ? "on" : ""}" data-fb="snowball">Snowball burn</div>
+              <div class="${f.giftFallback === "dividend" ? "on" : ""}" data-fb="dividend">Dividends (V2)</div>
+            </div>
+          </div>
+        </div>
+        <div class="sm" style="line-height:1.5">Fees route to a verified FlapXVault. The X account claims via tweet proof on Flap within 7 days; unclaimed fees fall back to ${isGiftV2 ? "holder dividends (1-3% matching tax)" : "snowball buyback and burn"}.</div>` : ""}
+        ${isGiftV2 ? `<div>
+          <div class="sm" style="margin-bottom:4px">Buy / Sell tax rate (Gift Vault V2 preset)</div>
+          <div class="seg" id="tk_fv2tax">
+            ${[1, 2, 3].map((pct) => `<div class="${Number(f.buyTax) === pct ? "on" : ""}" data-pct="${pct}">${pct}%</div>`).join("")}
+          </div>
+        </div>` : `<div class="tk_row" style="display:flex;gap:10px">
+          <div style="flex:1"><div class="sm">Buy tax (0 or 1-10%)</div><input id="tk_btax" type="number" min="0" max="10" step="0.5" value="${esc(f.buyTax)}" style="${smField}"></div>
+          <div style="flex:1"><div class="sm">Sell tax (0 or 1-10%)</div><input id="tk_stax" type="number" min="0" max="10" step="0.5" value="${esc(f.sellTax)}" style="${smField}"></div>
+        </div>`}
+        <div>
+          <div class="sm" style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap">
+            <span>Tax split</span>
+            <span id="tk_split_sum">${flapSplitSummaryHtml()}</span>
+          </div>
+          <div class="tk-split4">
+            <div><div class="sm">${isGift ? "Vault %" : "Recipient %"}</div><input id="tk_mkt" type="number" min="0" max="100" step="5" value="${esc(f.mktPct)}" style="${smField}"></div>
+            <div><div class="sm">Dividends %</div><input id="tk_div" type="number" min="0" max="100" step="5" value="${esc(isGiftV2 ? 0 : f.divPct)}" ${isGiftV2 ? "disabled" : ""} style="${smField}${isGiftV2 ? ";opacity:.45" : ""}"></div>
+            <div><div class="sm">Burn %</div><input id="tk_burn" type="number" min="0" max="100" step="5" value="${esc(f.burnPct)}" style="${smField}"></div>
+            <div><div class="sm">Auto-LP %</div><input id="tk_lp" type="number" min="0" max="100" step="5" value="${esc(f.lpPct)}" style="${smField}"></div>
+          </div>
+        </div>
+        <details>
+          <summary class="sm lnk" style="list-style:none">Advanced tax settings &#9656;</summary>
+          <div class="tk_row" style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap">
+            <div style="flex:1 1 130px"><div class="sm">Tax duration</div>
+              <select id="tk_tdur" class="csel" style="width:100%;margin-top:4px;padding:7px 26px 7px 9px">
+                <option value="30"${Number(f.taxDays) === 30 ? " selected" : ""}>30 days</option>
+                <option value="365"${Number(f.taxDays) === 365 ? " selected" : ""}>1 year</option>
+                <option value="36500"${Number(f.taxDays) === 36500 ? " selected" : ""}>100 years</option>
+              </select>
+            </div>
+            <div style="flex:1 1 130px"><div class="sm">Anti-farmer window</div>
+              <select id="tk_afdur" class="csel" style="width:100%;margin-top:4px;padding:7px 26px 7px 9px">
+                <option value="0"${Number(f.antiFarmerSec) === 0 ? " selected" : ""}>None (0s)</option>
+                <option value="3600"${Number(f.antiFarmerSec) === 3600 ? " selected" : ""}>1 hour</option>
+                <option value="86400"${Number(f.antiFarmerSec) === 86400 ? " selected" : ""}>24 hours</option>
+                <option value="2592000"${Number(f.antiFarmerSec) === 2592000 ? " selected" : ""}>30 days</option>
+              </select>
+            </div>
+            ${!isGiftV2 ? `<div style="flex:1 1 130px"><div class="sm">Dividend payout</div>
+              <select id="tk_divmode" class="csel" style="width:100%;margin-top:4px;padding:7px 26px 7px 9px">
+                <option value="bnb"${f.dividendMode !== "self" ? " selected" : ""}>BNB (quote)</option>
+                <option value="self"${f.dividendMode === "self" ? " selected" : ""}>$${esc(st.symbol || "TOKEN")} (self)</option>
+              </select>
+            </div>` : ""}
+          </div>
+        </details>
+      </div>` : ""}
     </div>` : ""}
     <div style="margin-top:12px">
       <div class="sm">Trading pair</div>
@@ -1043,13 +1153,17 @@ function formHtml() {
       ${sol || bsc ? `<div style="flex:0 0 250px"><div class="sm">Opening buy (${esc(u ? u.symbol : ch().base)})</div><input id="tk_buy" inputmode="decimal" value="${esc(st.buy)}" placeholder="0" style="${field}"></div>` : ""}
       <div style="flex:1"><div class="sm">X link (optional)</div><input id="tk_x" value="${esc(st.xlink)}" placeholder="https://x.com/..." style="${field}"></div>
     </div>
+    ${bsc ? `<div class="tk_row" style="display:flex;gap:10px;margin-top:10px">
+      <div style="flex:1"><div class="sm">Website (optional)</div><input id="tk_web" value="${esc(st.website)}" placeholder="https://... (defaults to IQ inscription)" style="${smField}"></div>
+      <div style="flex:1"><div class="sm">Telegram (optional)</div><input id="tk_tg" value="${esc(st.tglink)}" placeholder="https://t.me/..." style="${smField}"></div>
+    </div>` : ""}
     ${u && !st.short ? `<div class="sm" style="margin-top:8px"><span class="lnk tk_get" style="color:var(--cta);text-decoration:underline;text-underline-offset:4px">Need ${esc(u.symbol)}? Get it with SOL &rarr;</span></div>` : ""}
     ${u && st.short ? `<div class="tk-note"><div style="flex:1;min-width:0"><div style="color:var(--cta)">Not enough ${esc(u.symbol)}.</div><div class="sm" style="font-size:13px">You need ${st.short.need} ${esc(u.symbol)}, you have ${st.short.have} ${esc(u.symbol)}.</div></div><div class="btn tk_get" style="font-size:16px;padding:8px 14px">Get ${esc(u.symbol)} with SOL</div></div>` : ""}
     <div style="margin-top:12px;border:1px solid var(--line)" class="sm" id="tk_fees">${feesHtml()}</div>
     <div class="sm" style="margin-top:8px">${sol
       ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the launch fee is not charged."
       : bsc
-        ? "Launched on Flap.sh (BNB Smart Chain). Vanity address is mined locally before your wallet signs; metadata is inscribed on BSC."
+        ? "Launched on Flap.sh (BNB Smart Chain). Vanity address is mined locally before your wallet signs; metadata is inscribed permanently on BSC and mirrored to Flap IPFS."
         : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
     ${u ? `<div class="sm" style="margin-top:8px;border-top:1px dotted var(--line);padding-top:8px;line-height:1.6"><div>Not issued or custodied by inscribe.codes.</div><div>Eligibility follows the issuer's terms.</div></div>` : ""}
     ${st.wouldFail ? `<div class="tk-note bad"><div style="color:var(--bad)">This launch would fail.</div><div style="color:var(--ink2);margin-top:2px">${esc(st.wouldFail)}</div><div class="sm" style="font-size:13px;margin-top:4px">Checked before your wallet opened. Nothing was signed or charged.</div></div>` : ""}
@@ -1068,11 +1182,14 @@ function doneHtml() {
       <div class="hero" style="font-size:48px" data-tty>Launched.</div>
       <div class="big" style="margin-top:12px">$${esc(st.symbol)} · ${esc(st.name)}</div>
       <div style="margin-top:8px;font:400 16px 'Jersey 15',monospace;color:var(--ink2)">Live on ${ch().venue} as $${esc(st.symbol)} / ${picked() ? `<span class="t-${esc(picked().symbol)}" style="color:var(--tc,#ffb347)">${esc(picked().symbol)}</span> · with ${esc(picked().issuer)}` : `<span style="color:var(--ink)">${ch().base}</span>`}</div>
-      <div class="sm" style="margin-top:8px">mint: ${esc(r.mint)}<br>a kind=token row was inscribed, so it shows in Markets and on the iqlabs.dev board</div>
+      <div class="sm" style="margin-top:8px">mint: ${esc(r.mint)}${r.vault ? `<br>gift vault: ${esc(r.vault)}${r.xHandle ? " (@" + esc(r.xHandle) + ")" : ""}` : ""}<br>a kind=token row was inscribed, so it shows in Markets and on the iqlabs.dev board</div>
+      ${r.ipfsCid ? `<div class="sm" style="margin-top:6px;color:var(--acc)">IPFS mirrored to Flap (${esc(shortAddr(r.ipfsCid))}) + permanent IQ BSC inscription</div>` : ""}
+      ${r.metaNotice ? `<div class="sm" style="margin-top:6px;color:var(--cta)">${esc(r.metaNotice)}</div>` : ""}
     </div>
     <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px" class="sm">
       <a class="cta" style="font-size:16px;padding:10px 16px" href="${esc(tradeUrl(ch().market, r.mint))}" target="_blank" rel="noopener">View on ${ch().venue}</a>
       ${st.chain === "bsc" ? `<a class="btn2" style="font-size:16px;padding:9px 14px" href="https://bscscan.com/token/${esc(r.mint)}" target="_blank" rel="noopener">BscScan</a>` : ""}
+      ${r.vault ? `<a class="btn2" style="font-size:16px;padding:9px 14px" href="https://bscscan.com/address/${esc(r.vault)}" target="_blank" rel="noopener">Vault</a>` : ""}
       <span class="lnk tk_close" style="align-self:center;border:1px solid var(--line);padding:9px 16px">Open in markets</span>
       <span class="lnk tk_again" style="align-self:center;border:1px solid var(--line);padding:9px 16px">Launch another</span>
     </div>`;
@@ -1080,9 +1197,10 @@ function doneHtml() {
 
 // ── wiring + flow ───────────────────────────────────────────────────────────
 function wireModalClose(modal, locked) {
-  for (const el of modal.querySelectorAll(".tk_close")) el.onclick = () => { st.open = false; modal.innerHTML = ""; };
+  const close = () => { st.open = false; st.flapTrade.open = false; modal.innerHTML = ""; };
+  for (const el of modal.querySelectorAll(".tk_close")) el.onclick = close;
   const back = modal.querySelector(".tk_backdrop");
-  if (back && !locked) back.onclick = (e) => { if (e.target === back) { st.open = false; modal.innerHTML = ""; } };
+  if (back && !locked) back.onclick = (e) => { if (e.target === back) close(); };
 }
 
 function wireModalEvents(root, modal) {
@@ -1117,13 +1235,14 @@ function wireModalEvents(root, modal) {
   };
   const go = modal.querySelector("#tk_go");
   if (go) go.onclick = () => (walletAddr() ? startInscribe(root) : st.connectWallet().catch((e) => alert(e.message)));
-  const previewFlap = modal.querySelector("#tk_preview_flap");
-  if (previewFlap) previewFlap.onclick = () => { st.phase = "form"; st.error = null; paintModal(root); };
   const launch = modal.querySelector("#tk_launch");
   if (launch) launch.onclick = () => {
     readForm(modal);
-    if (st.chain === "bsc" && !st.srcSig) { st.phase = "menu"; st.error = "inscribe or pick an inscription in step 1 first"; return paintModal(root); }
     if (!st.name || !st.symbol) { st.error = "name and symbol are required"; return paintModal(root); }
+    if (st.chain === "bsc") {
+      const bscErr = validateBscForm();
+      if (bscErr) { st.error = bscErr; return paintModal(root); }
+    }
     startLaunch(root);
   };
   const back = modal.querySelector("#tk_back");
@@ -1131,13 +1250,49 @@ function wireModalEvents(root, modal) {
   for (const m of modal.querySelectorAll("#tk_flapmode > div")) {
     m.onclick = () => { readForm(modal); st.flap.mode = m.dataset.mode; paintModal(root); };
   }
-  for (const id of ["#tk_btax", "#tk_stax", "#tk_mkt"]) {
+  for (const r of modal.querySelectorAll("#tk_frecip > div")) {
+    r.onclick = () => {
+      readForm(modal);
+      st.flap.recipientType = r.dataset.recip;
+      if (st.flap.recipientType === "xhandle") {
+        if (st.flap.giftFallback === "dividend") {
+          const snap = [1, 2, 3].includes(Number(st.flap.buyTax)) ? Number(st.flap.buyTax) : 3;
+          st.flap.buyTax = snap; st.flap.sellTax = snap;
+          if (st.flap.divPct > 0) { st.flap.mktPct = Math.min(100, st.flap.mktPct + st.flap.divPct); st.flap.divPct = 0; }
+        }
+        if (st.flap.mktPct <= 0) { st.flap.mktPct = 50; st.flap.divPct = st.flap.giftFallback === "dividend" ? 0 : 50; st.flap.burnPct = st.flap.giftFallback === "dividend" ? 50 : 0; st.flap.lpPct = 0; }
+      }
+      paintModal(root);
+    };
+  }
+  for (const fb of modal.querySelectorAll("#tk_ffallback > div")) {
+    fb.onclick = () => {
+      readForm(modal);
+      st.flap.giftFallback = fb.dataset.fb;
+      if (st.flap.giftFallback === "dividend") {
+        const snap = [1, 2, 3].includes(Number(st.flap.buyTax)) ? Number(st.flap.buyTax) : 3;
+        st.flap.buyTax = snap; st.flap.sellTax = snap;
+        if (st.flap.divPct > 0) { st.flap.mktPct = Math.min(100, st.flap.mktPct + st.flap.divPct); st.flap.divPct = 0; }
+      }
+      paintModal(root);
+    };
+  }
+  for (const v2p of modal.querySelectorAll("#tk_fv2tax > div")) {
+    v2p.onclick = () => {
+      readForm(modal);
+      const pct = Number(v2p.dataset.pct) || 3;
+      st.flap.buyTax = pct; st.flap.sellTax = pct;
+      paintModal(root);
+    };
+  }
+  for (const id of ["#tk_btax", "#tk_stax", "#tk_mkt", "#tk_div", "#tk_burn", "#tk_lp"]) {
     const input = modal.querySelector(id);
     if (input) input.oninput = () => {
       readForm(modal);
-      const d = modal.querySelector("#tk_mkt_div");
-      if (d) d.textContent = "Tax split: " + st.flap.mktPct + "% marketing wallet, " + Math.max(0, 100 - Number(st.flap.mktPct)) + "% holder dividends (min 10,000 tokens).";
-      modal.querySelector("#tk_fees").innerHTML = feesHtml();
+      const sumEl = modal.querySelector("#tk_split_sum");
+      if (sumEl) sumEl.innerHTML = flapSplitSummaryHtml();
+      const feesEl = modal.querySelector("#tk_fees");
+      if (feesEl) feesEl.innerHTML = feesHtml();
     };
   }
   // The symbol and the opening buy show up in the pair line, the fee table and
@@ -1183,9 +1338,19 @@ function readForm(modal) {
   const d = modal.querySelector("#tk_desc"); if (d) st.desc = d.value;
   st.buy = ((modal.querySelector("#tk_buy") || {}).value || "").trim();
   st.xlink = ((modal.querySelector("#tk_x") || {}).value || "").trim();
-  const bt = modal.querySelector("#tk_btax"); if (bt) st.flap.buyTax = Math.max(1, Math.min(10, Number(bt.value) || 3));
-  const stx = modal.querySelector("#tk_stax"); if (stx) st.flap.sellTax = Math.max(1, Math.min(10, Number(stx.value) || 3));
+  const web = modal.querySelector("#tk_web"); if (web) st.website = web.value.trim();
+  const tg = modal.querySelector("#tk_tg"); if (tg) st.tglink = tg.value.trim();
+  const bt = modal.querySelector("#tk_btax"); if (bt) st.flap.buyTax = Math.max(0, Math.min(10, Number(bt.value) || 0));
+  const stx = modal.querySelector("#tk_stax"); if (stx) st.flap.sellTax = Math.max(0, Math.min(10, Number(stx.value) || 0));
+  const ben = modal.querySelector("#tk_fben"); if (ben) st.flap.beneficiary = ben.value.trim();
+  const xh = modal.querySelector("#tk_fxhandle"); if (xh) st.flap.xHandle = xh.value.trim();
   const mkt = modal.querySelector("#tk_mkt"); if (mkt) st.flap.mktPct = Math.max(0, Math.min(100, Number(mkt.value) || 0));
+  const div = modal.querySelector("#tk_div"); if (div && !div.disabled) st.flap.divPct = Math.max(0, Math.min(100, Number(div.value) || 0));
+  const burn = modal.querySelector("#tk_burn"); if (burn) st.flap.burnPct = Math.max(0, Math.min(100, Number(burn.value) || 0));
+  const lp = modal.querySelector("#tk_lp"); if (lp) st.flap.lpPct = Math.max(0, Math.min(100, Number(lp.value) || 0));
+  const td = modal.querySelector("#tk_tdur"); if (td) st.flap.taxDays = Number(td.value) || 365;
+  const af = modal.querySelector("#tk_afdur"); if (af) st.flap.antiFarmerSec = Number(af.value) || 0;
+  const dm = modal.querySelector("#tk_divmode"); if (dm) st.flap.dividendMode = dm.value || "bnb";
   st.error = null; st.wouldFail = null;
 }
 
@@ -1591,26 +1756,32 @@ async function launchBsc(root) {
   ]);
   const signer = evmSigner("bsc");
   if (!signer) throw new Error("connect your BNB Smart Chain wallet first");
+  const formErr = validateBscForm();
+  if (formErr) throw new Error(formErr);
+
   const who = walletAddr();
   const locked = st.srcKind === "locked";
   const image = st.srcKind === "image" ? evmImgUrl(st.srcSig, "bsc") : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(st.srcSig, "bsc");
   const media = evmMediaUrl(st.srcSig, "bsc");
   const viewLink = "https://bscscan.com/tx/" + st.srcSig;
+  const fullDesc = (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + "fully on-chain on BNB Smart Chain via IQ CodeIn. original: " + viewLink;
+  const siteUrl = st.website || viewLink;
   try { fetch(image, { mode: "no-cors" }); } catch (e) {}
 
   const metaObj = flap.buildFlapMetaJson({
     name: st.name,
     symbol: st.symbol,
-    description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + "fully on-chain on BNB Smart Chain via IQ CodeIn. original: " + viewLink,
+    description: fullDesc,
     image,
     mediaUrl: media,
     srcTxHash: st.srcSig,
-    website: st.xlink || viewLink,
+    website: siteUrl,
     twitter: st.xlink,
+    telegram: st.tglink,
     creator: who,
   });
 
-  liveProgress(root, 15, "inscribing metadata on BNB Smart Chain");
+  liveProgress(root, 12, "inscribing metadata permanently on BNB Smart Chain");
   const json = JSON.stringify(metaObj);
   const metaKey = "bsc:" + json;
   if (!st.metaDone || st.metaDone.json !== metaKey) {
@@ -1618,40 +1789,83 @@ async function launchBsc(root) {
     st.metaDone = { json: metaKey, sig: inscribed.sig };
   }
   const metaSig = st.metaDone.sig;
-  const metaUri = evmDataUrl(metaSig, "bsc");
-  try { fetch(metaUri, { mode: "no-cors" }); } catch (e) {}
+  const iqMetaUri = evmDataUrl(metaSig, "bsc");
+  try { fetch(iqMetaUri, { mode: "no-cors" }); } catch (e) {}
 
-  const isTax = st.flap.mode === "tax-v3";
-  const mktBps = Math.round(Math.max(0, Math.min(100, Number(st.flap.mktPct) || 0)) * 100);
-  const dividendBps = 10_000 - mktBps;
+  liveProgress(root, 28, "mirroring metadata to Flap IPFS");
+  const localDataUrl = (st.staged && st.staged.kind === "image" && st.staged.body)
+    || (st.picked && typeof st.picked.body === "string" && st.picked.body.startsWith("data:image/") ? st.picked.body : null);
+  const imageBlob = localDataUrl ? flap.dataUrlToBlob(localDataUrl) : null;
+  const mirrored = await flap.mirrorFlapMetadata({
+    imageBlob,
+    imageUrl: imageBlob ? "" : image,
+    description: fullDesc,
+    website: siteUrl,
+    twitter: st.xlink,
+    telegram: st.tglink,
+    creator: who,
+    fallbackMetaUri: iqMetaUri,
+  });
 
-  liveProgress(root, 38, "preparing Flap launch");
+  const f = st.flap;
+  const isTax = f.mode === "tax-v3";
+  const isGift = isTax && f.recipientType === "xhandle";
+  const isGiftV2 = isGift && f.giftFallback === "dividend";
+  const mktBps = Math.round(Math.max(0, Math.min(100, Number(f.mktPct) || 0)) * 100);
+  const dividendBps = isGiftV2 ? 0 : Math.round(Math.max(0, Math.min(100, Number(f.divPct) || 0)) * 100);
+  const deflationBps = Math.round(Math.max(0, Math.min(100, Number(f.burnPct) || 0)) * 100);
+  const lpBps = Math.round(Math.max(0, Math.min(100, Number(f.lpPct) || 0)) * 100);
+  const cleanHandle = isGift ? flap.normalizeXHandle(f.xHandle) : "";
+
+  liveProgress(root, 42, "preparing Flap launch");
   const out = await flap.launchOnFlap({
     signer,
-    mode: st.flap.mode,
+    mode: isGift ? "tax-v3-vault" : f.mode,
     name: st.name,
     symbol: st.symbol,
-    meta: metaUri,
+    meta: mirrored.meta,
     buy: st.buy || "0",
-    beneficiary: who,
     ...(isTax ? {
-      buyTaxRateBps: Math.round((Number(st.flap.buyTax) || 3) * 100),
-      sellTaxRateBps: Math.round((Number(st.flap.sellTax) || 3) * 100),
+      beneficiary: isGift ? undefined : (f.recipientType === "wallet" ? f.beneficiary : who),
+      xHandle: isGift ? cleanHandle : undefined,
+      giftFallback: isGift ? f.giftFallback : undefined,
+      buyTaxRateBps: Math.round((Number(f.buyTax) || 0) * 100),
+      sellTaxRateBps: Math.round((Number(f.sellTax) || 0) * 100),
+      taxDurationSec: BigInt(Math.max(0, Math.round(Number(f.taxDays) || 365))) * 86400n,
+      antiFarmerDurationSec: BigInt(Math.max(0, Math.round(Number(f.antiFarmerSec) || 0))),
       mktBps,
       dividendBps,
-      deflationBps: 0,
-      lpBps: 0,
+      deflationBps,
+      lpBps,
+      dividendToken: dividendBps > 0 && f.dividendMode === "self" ? flap.MAGIC_DIVIDEND_SELF : undefined,
     } : {}),
-    onStep: (label) => liveProgress(root, Math.min(88, st.progress + 18), label),
+    onStep: (label) => liveProgress(root, Math.min(88, st.progress + 16), label),
   });
-  st.result = { mint: out.token, sig: out.txHash, mode: out.mode };
+  st.result = {
+    mint: out.token,
+    sig: out.txHash,
+    mode: out.mode,
+    vault: out.vault || null,
+    xHandle: cleanHandle || null,
+    ipfsCid: mirrored.ipfsCid || null,
+    metaNotice: mirrored.notice || "",
+  };
 
   liveProgress(root, 94, "recording the launch in the registry");
   try {
     const { sig, row } = await recordEvmLaunch({
       who,
       network: "bsc",
-      token: { mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, at: Math.floor(Date.now() / 1000) },
+      token: {
+        mint: out.token,
+        name: st.name,
+        symbol: st.symbol,
+        src: st.srcSig,
+        meta: metaSig,
+        ...(mirrored.ipfsCid ? { ipfs: mirrored.ipfsCid } : {}),
+        ...(out.vault ? { vault: out.vault } : {}),
+        at: Math.floor(Date.now() / 1000),
+      },
     });
     void notifyEvm(sig, row, TOKENS_TABLE, "bsc");
   } catch (e) { console.warn("[launch] BSC registry row failed, the coin is live anyway:", e.message); }

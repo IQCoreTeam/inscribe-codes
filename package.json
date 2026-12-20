@@ -1,12 +1,1 @@
-{
-  "type": "module",
-  "private": true,
-  "scripts": {
-    "dev": "node scripts/dev.mjs",
-    "test": "bun test tests/flap.test.js && node --test tests/*.mjs",
-    "verify:anvil": "node scripts/verify-flap-anvil.mjs"
-  },
-  "devDependencies": {
-    "ethers": "6.17.0"
-  }
-}
+{ "type": "module", "private": true }
