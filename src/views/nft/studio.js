@@ -7,6 +7,7 @@ import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import { typeLabels } from "../../ui/tty.js";
 import { call, currencies } from "../../services/nft-backend.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
+import { deploy, pendingFinalizations } from "../../chain/nft-deploy.js";
 import { fileToBitmap, bitmapToImageData, compositeImageData, compositeDataUrl } from "../../ui/image.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
 
@@ -16,16 +17,17 @@ const st = {
   logoBitmap: null, bannerBitmap: null, logoUrl: "", bannerUrl: "",
   layers: [], sel: 0, supply: 100, mainPicks: null, generated: null, confirm: false, showMeta: false,
   handItems: [], selItem: 0,
-  folderItems: null, folderReport: null,
+  folderItems: null, folderReport: null, folderImport: 0, preserveOriginalWebp: false,
   priceSol: "0.01", royaltyPct: "5", sequential: false,
   // Stock tokens offered to this visitor, each with its issuer (empty = SOL
   // only), and the chosen one: null prices the collection in SOL.
   stocks: [], currency: null,
-  deploying: false, pct: 0, phase: "", log: [], error: null, result: null,
+  deploying: false, resumeSlug: null, pct: 0, phase: "", log: [], error: null, result: null,
 };
 
 export function open(root) {
-  st.step = 0; st.error = null; st.result = null; st.deploying = false; st.generated = null; st.confirm = false;
+  st.folderImport++; st.preserveOriginalWebp = false;
+  st.step = 0; st.resumeSlug = null; st.error = null; st.result = null; st.deploying = false; st.generated = null; st.confirm = false;
   st.currency = null;
   currencies().then((list) => { st.stocks = list; if (st.step === 4) paint(root); });
   paint(root);
@@ -77,8 +79,12 @@ function choiceHtml() {
       <div class="cm">The collection and the mint registry end up owned by your wallet, so we need it from the start.</div>
       <button class="nf-connectbig dotbox" id="ns_connect">Connect wallet</button>
     </div>`;
+  const pending = pendingFinalizations(addr());
+  const resumes = pending.map(({ slug, name, confirmed }) => `
+    <div class="kv"><span>${esc(name)}</span><button class="btn2 ns_resume" data-slug="${esc(slug)}">${confirmed ? "Retry finalization" : "Check deployment"}</button></div>`).join("");
   const card = (p, img, t, s) => `<div class="nf-card ns_pick" data-p="${p}"><div class="nf-cardimg"><img src="${img}" alt=""></div><div class="nf-cardtxt"><span class="t">${t}</span><span class="s">${s}</span></div></div>`;
   return `
+    ${resumes ? `<div class="fl">Deployments awaiting finalization</div>${resumes}` : ""}
     <div data-tty class="nf-h">What are you launching?</div>
     <div class="cm" style="margin-top:6px">Pick how the art comes in. Name and mint settings come next. Everything ends up fully on chain either way.</div>
     <div class="nf-choice">
@@ -298,12 +304,17 @@ function checkHtml() {
     <div data-tty class="nf-h">Check results</div>
     <div style="margin-top:12px">
       <div class="kv"><span>items</span><span>${n.toLocaleString("en-US")} · numbers 1 to ${n} · no gaps</span></div>
-      <div class="kv"><span>images</span><span>${n} · compressed to 512px webp in your browser at deploy <span class="mint">✓</span></span></div>
+      <div class="kv"><span>images</span><span>${n} · ${st.preserveOriginalWebp ? "original WebP files at full resolution" : "compressed to 512px WebP in your browser at deploy"} <span class="mint">✓</span></span></div>
       <div class="kv"><span>details</span><span>${n} json · ${withTraits} with traits <span class="mint">✓</span></span></div>
       <div class="kv"><span>collection</span><span>${st.logoBitmap ? "logo ✓" : "no logo (first item is the cover)"} · ${st.bannerBitmap ? "banner ✓" : "no banner"}</span></div>
       <div class="kv"><span>warnings</span><span class="${longNames ? "amber" : ""}">${longNames ? longNames + " names over 32 characters will be shortened" : "none"}</span></div>
-      <div class="kv"><span>upload</span><span>${n} images → Arweave in batches of 40 · ${n > 400 ? "roughly " + Math.ceil(n / 400) * 2 + " min" : "a couple of minutes"}</span></div>
+      <div class="kv"><span>upload</span><span>${n} images → Arweave in size-limited batches</span></div>
     </div>
+    ${st.producer === "folder" && n && its.every((it) => it.originalWebp) ? `
+      <label class="cm" style="display:block;margin-top:12px">
+        <input type="checkbox" id="ns_original_webp" ${st.preserveOriginalWebp ? "checked" : ""}>
+        Keep original WebP files
+      </label>` : ""}
     ${nav(true, true)}`;
 }
 
@@ -335,6 +346,15 @@ function settingsHtml() {
 
 // ── step 5: deploy ──────────────────────────────────────────────────────────
 function deployHtml() {
+  if (st.resumeSlug) {
+    const resume = pendingFinalizations(addr()).find(({ slug }) => slug === st.resumeSlug);
+    return `
+    <div class="nf-h">${resume?.confirmed ? "Deployment confirmed" : "Check deployment status"}</div>
+    <div class="cm" style="margin-top:10px">Studio checks the original transaction without funding or deploying again. Your wallet may ask you to unlock the burner.</div>
+    ${err()}
+    <button class="btn ns_deploy" style="margin-top:14px;width:100%">${resume?.confirmed ? "Retry finalization" : "Check deployment"}</button>
+    <button class="btn2 ns_method" style="margin-top:12px">← Back</button>`;
+  }
   const n = (items() || []).length;
   const fee = DEPLOY_FEE(n);
   const est = fee + 20_000_000;
@@ -350,7 +370,7 @@ function deployHtml() {
       <div class="kv"><span>collection + registry rent, tx fees</span><span>~0.01 SOL <span class="cm">unused part refunded</span></span></div>
       <div class="kv"><span>to</span><span>your burner <span class="cm">(derived from your wallet, swept back after)</span></span></div>
     </div></details>
-    <div class="cm" style="margin-top:10px">Your browser compresses and uploads the images first, then asks for the one signature. When it finishes, ${esc(shortAddr(addr()))} holds the collection authority and receives the mint price.</div>
+    <div class="cm" style="margin-top:10px">Your browser ${st.preserveOriginalWebp ? "uploads the original WebPs" : "compresses and uploads the images"} first, then asks for the one signature. When it finishes, ${esc(shortAddr(addr()))} holds the collection authority and receives the mint price.</div>
     ${err()}
     <button class="btn ns_deploy" style="margin-top:14px;padding:14px 0;font-size:16px;width:100%">Sign and pay</button>
     <div class="cm ns_back" style="margin-top:12px;text-align:center;cursor:pointer;text-decoration:underline">← back</div>`;
@@ -373,8 +393,9 @@ function doneHtml() {
   return `
     <div style="text-align:center;padding:14px 0 6px">
       <div class="nf-bignum" data-tty>LIVE.</div>
-      <div class="cm" style="margin-top:12px">${esc(st.name)} · ${r.itemCount} items on chain · owner: ${esc(shortAddr(addr()))} (you)</div>
-      <div class="mint" style="margin-top:6px">✓ the unused part of the deposit swept back to your wallet</div>
+      <div class="cm" style="margin-top:12px">${esc(r.name)} · ${r.itemCount} items on chain · owner: ${esc(shortAddr(addr()))} (you)</div>
+      ${r.refundLamports > 0 ? `<div class="mint" style="margin-top:6px">✓ Unused SOL returned to your wallet</div>`
+        : r.refundLamports === null ? '<div class="cm" style="margin-top:6px">Refund could not be confirmed. Any remaining SOL is available in your burner wallet.</div>' : ""}
     </div>
     <div class="nf-done3">
       <div><div class="fl" style="margin-bottom:4px">Authority</div>Your wallet holds the collection and the registry; the mint price pays straight to it.</div>
@@ -384,7 +405,7 @@ function doneHtml() {
     <div class="nf-btnrow lab" style="margin-top:18px">
       <a class="btng" href="?view=nft&c=${esc(r.slug)}">Open collection page →</a>
       <a class="btn2" href="${esc(explorerTx(r.deploySig))}" target="_blank" rel="noopener">Solscan</a>
-      <a class="btn2" href="https://x.com/intent/tweet?text=${encodeURIComponent(st.name + " is live, fully on chain: https://" + link)}" target="_blank" rel="noopener">Share on X</a>
+      <a class="btn2" href="https://x.com/intent/tweet?text=${encodeURIComponent(r.name + " is live, fully on chain: https://" + link)}" target="_blank" rel="noopener">Share on X</a>
     </div>`;
 }
 
@@ -398,7 +419,12 @@ function wire(root, modal) {
   overlay.onclick = (e) => { if (e.target === overlay && !st.deploying) modal.innerHTML = ""; };
 
   on("#ns_connect", (el) => { el.onclick = () => connectWallet().then(() => { paintWalletPill(root.querySelector("#nav_wallet")); paint(root); }).catch((e) => alert(e.message)); });
-  all(".ns_pick", (el) => { el.onclick = () => { st.producer = el.dataset.p; go(1); }; });
+  all(".ns_pick", (el) => { el.onclick = () => {
+    if (st.producer !== el.dataset.p) st.preserveOriginalWebp = false;
+    st.resumeSlug = null;
+    st.producer = el.dataset.p;
+    go(1);
+  }; });
   all(".ns_back", (el) => { el.onclick = back; });
   all(".ns_method", (el) => { el.onclick = () => go(0); });
   all(".ns_next", (el) => { el.onclick = () => {
@@ -492,8 +518,11 @@ function wire(root, modal) {
     el.ondragleave = () => el.classList.remove("over");
     el.ondrop = (e) => { e.preventDefault(); el.classList.remove("over"); parseFolder(root, e.dataTransfer.files); };
   });
-  all(".ns_fclear", (el) => { el.onclick = () => { st.folderItems = null; st.folderReport = null; paint(root); }; });
+  all(".ns_fclear", (el) => { el.onclick = () => { st.folderImport++; st.preserveOriginalWebp = false; st.folderItems = null; st.folderReport = null; paint(root); }; });
 
+  on("#ns_original_webp", (el) => {
+    el.onchange = () => { st.preserveOriginalWebp = el.checked; paint(root); };
+  });
   // step 4
   // A provider's first token is its most liquid one (the list arrives in that order).
   on("#ns_provider", (el) => { el.onchange = () => { st.currency = st.stocks.find((c) => c.issuer === el.value) || null; paint(root); }; });
@@ -503,6 +532,7 @@ function wire(root, modal) {
   all(".ns_assign", (el) => { el.onclick = () => { st.sequential = el.dataset.s === "1"; paint(root); }; });
 
   // step 5
+  all(".ns_resume", (el) => { el.onclick = () => { st.resumeSlug = el.dataset.slug; runDeploy(root); }; });
   all(".ns_deploy", (el) => { el.onclick = () => runDeploy(root); });
 }
 
@@ -548,6 +578,10 @@ function generate() {
 }
 
 async function parseFolder(root, files) {
+  const id = ++st.folderImport;
+  st.preserveOriginalWebp = false;
+  const overlay = root.querySelector("#ns_overlay");
+  const active = () => id === st.folderImport && overlay?.isConnected && st.step === 2 && st.producer === "folder";
   const imgs = new Map(), jsons = new Map(), formats = new Set();
   for (const f of files) {
     const m = f.name.match(/^(\d+)\.(png|jpe?g|webp|gif|json)$/i);
@@ -563,7 +597,15 @@ async function parseFolder(root, files) {
   let jsonBad = 0, withDesc = 0, withAttrs = 0, urls = 0;
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
-    const bitmap = await fileToBitmap(imgs.get(k));
+    if (!active()) return;
+    const file = imgs.get(k);
+    try { (await fileToBitmap(file)).close(); }
+    catch {
+      if (!active()) return;
+      st.folderItems = null;
+      st.folderReport = { error: "Could not decode " + file.name };
+      return paint(root);
+    }
     let meta = {};
     if (jsons.has(k)) {
       try { meta = JSON.parse(await jsons.get(k).text()); } catch (e) { jsonBad++; meta = {}; }
@@ -575,9 +617,14 @@ async function parseFolder(root, files) {
       index: i + 1,
       name: meta.name || st.name + " #" + (i + 1),
       template: { ...(meta.description ? { description: meta.description } : {}), attributes: Array.isArray(meta.attributes) ? meta.attributes : [] },
-      imageData: () => bitmapToImageData(bitmap),
+      originalWebp: file.name.toLowerCase().endsWith(".webp") ? file : null,
+      imageData: async () => {
+        const bitmap = await fileToBitmap(file);
+        try { return bitmapToImageData(bitmap); } finally { bitmap.close(); }
+      },
     });
   }
+  if (!active()) return;
   st.folderItems = out;
   st.folderReport = { count: out.length, formats: [...formats].join("/"), base, jsons: jsons.size, gaps, jsonBad, withDesc, withAttrs, urls };
   paint(root);
@@ -592,15 +639,16 @@ const STAGES = {
   logo: () => [66, "logo inscribed", true],
   banner: () => [70, "banner inscribed", true],
   collection: () => [74, "collection.json inscribed", true],
-  deploy: () => [85, "collection + registry created in one transaction", true],
-  finalize: () => [95, "registry recorded, leftover sweeping back", true],
+  deploy: () => [85, "submitting collection + registry transaction", true],
+  confirm: () => [90, "checking deployment confirmation", false],
+  finalize: () => [95, "finalizing collection", true],
 };
 
 async function runDeploy(root) {
   if (st.deploying) return;
   if (!addr()) { try { await connectWallet(); } catch (e) { st.error = e.message; } return paint(root); }
-  const its = items();
-  if (!its || !its.length) { st.error = "no items"; st.step = 2; return paint(root); }
+  const its = st.resumeSlug ? null : items();
+  if (!st.resumeSlug && !its?.length) { st.error = "no items"; st.step = 2; return paint(root); }
   st.deploying = true; st.error = null; st.pct = 1; st.phase = "starting"; st.log = [];
   paint(root);
   const live = (s, x) => {
@@ -618,20 +666,23 @@ async function runDeploy(root) {
   try {
     const connection = rpcConnect();
     const burner = await ensureBurner();
-    const spec = {
+    const spec = st.resumeSlug ? { slug: st.resumeSlug } : {
       slug: st.slug, name: st.name.trim(), symbol: st.symbol.trim(), description: st.description.trim(),
       // Raw units of the chosen currency.
       price: Math.round(parseFloat(st.priceSol || "0") * 10 ** (st.currency ? st.currency.decimals : 9)) || 0,
       currency: st.currency ? st.currency.mint : "SOL",
       royaltyBps: Math.round(parseFloat(st.royaltyPct || "0") * 100) || 0,
       sequential: st.sequential,
+      preserveOriginalWebp: st.producer === "folder" && st.preserveOriginalWebp,
       logo: st.logoBitmap ? () => bitmapToImageData(st.logoBitmap) : null,
-      banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024) : null,
+      banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024, { pad: false }) : null,
     };
-    const { deploy } = await import("../../chain/nft-deploy.js");
     st.result = await deploy({ connection, wallet: session.wallet, burner, spec, items: its, onStage: live });
   } catch (e) {
-    st.error = String((e && e.message) || e) + " · Sign and pay again resumes where it stopped.";
+    const slug = st.resumeSlug || st.slug;
+    if (pendingFinalizations(addr()).some(p => p.slug === slug)) st.resumeSlug = slug;
+    st.error = String((e && e.message) || e);
+    if (!st.resumeSlug) st.error += " · Sign and pay again resumes where it stopped.";
     st.deploying = false;
     st.step = 5;
     return paint(root);

@@ -255,14 +255,24 @@ export async function readEvmMine(addr, limit = 24) {
 }
 
 // Launched coins, newest first.
-export async function readEvmTokens() {
+export async function readEvmTokens(maxPages = 20) {
   const tokens = [];
+  const seenCursors = new Set();
   let before = null;
-  do {
-    const page = await readEvmBoard(100, before, TOKENS_TABLE);
-    tokens.push(...page.rows.filter((t) => t && t.mint && !tokens.some((x) => x.mint === t.mint)));
-    before = page.nextCursor;
-  } while (before);
+  for (let page = 0; page < maxPages; page++) {
+    let res;
+    try {
+      res = await readEvmBoard(100, before, TOKENS_TABLE);
+    } catch (e) {
+      if (tokens.length) break;
+      throw e;
+    }
+    tokens.push(...res.rows.filter((t) => t && t.mint && !tokens.some((x) => x.mint === t.mint)));
+    const next = res.nextCursor;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    before = next;
+  }
   return tokens;
 }
 

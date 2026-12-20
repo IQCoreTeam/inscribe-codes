@@ -91,7 +91,7 @@ export async function mount(root) {
   const home = root.firstElementChild;
   const launches = readTokens();
   loadTokens(home, launches).catch(() => { if (home.isConnected && !home.querySelector("#h_toptok a")) fail(home, "#h_toptok"); });
-  loadRecent(root, launches).catch(() => { root.querySelector("#h_recent").innerHTML = '<span class="sm">feed unavailable</span>'; });
+  loadRecent(home, launches).catch(() => { if (home.isConnected) home.querySelector("#h_recent").innerHTML = '<span class="sm">feed unavailable</span>'; });
 }
 
 const fail = (root, sel) => { root.querySelector(sel).innerHTML = '<span class="sm">unavailable right now</span>'; };
@@ -165,10 +165,16 @@ function paintTopTokens(root, tokens, ranked) {
 
 async function loadRecent(root, launches) {
   // Launches come from the registry; the feed's old launch rows are skipped.
+  // Fetch in parallel and degrade cleanly if either source fails.
+  const [launchRes, boardRes] = await Promise.allSettled([launches, readBoard(20)]);
+  if (!root.isConnected) return;
+  if (launchRes.status === "rejected" && boardRes.status === "rejected") throw launchRes.reason;
+  const launchRows = launchRes.status === "fulfilled" ? launchRes.value : [];
+  const boardRows = boardRes.status === "fulfilled" ? boardRes.value.rows : [];
   const items = [
-    ...(await launches).map((t) => ({ when: t.at, kind: "Token", title: "$" + t.symbol + " launched", href: "?view=token" })),
-    ...(await readBoard(20)).rows.filter((r) => r && r.kind && r.kind !== "token")
-      .map((r) => ({ when: r.__blockTime, kind: "Inscription", title: r.kind + " · " + shortAddr(r.__txSignature || ""), href: "?view=token" })),
+    ...launchRows.map((t) => ({ when: Number(t.at ?? t.__blockTime) || 0, kind: "Token", title: "$" + t.symbol + " launched", href: "?view=token" })),
+    ...boardRows.filter((r) => r && r.kind && r.kind !== "token")
+      .map((r) => ({ when: Number(r.__blockTime) || 0, kind: "Inscription", title: r.kind + " · " + shortAddr(r.__txSignature || ""), href: "?view=token" })),
   ].sort((a, b) => b.when - a.when).slice(0, 6);
   const el = root.querySelector("#h_recent");
   el.innerHTML = items.map((it) =>

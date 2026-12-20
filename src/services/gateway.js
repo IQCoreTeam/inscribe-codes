@@ -41,14 +41,24 @@ export async function readMine(pubkey, limit = 24) {
 }
 
 // Launched coins, newest first: the tokens table holds one small row per launch.
-export async function readTokens() {
+export async function readTokens(maxPages = 20) {
   const tokens = [];
+  const seenCursors = new Set();
   let before = "";
-  do {
-    const data = await gwFetch("/table/" + tokensTable + "/rows?limit=100" + before);
+  for (let page = 0; page < maxPages; page++) {
+    let data;
+    try {
+      data = await gwFetch("/table/" + tokensTable + "/rows?limit=100" + before);
+    } catch (e) {
+      if (tokens.length) break;
+      throw e;
+    }
     tokens.push(...normalize(data && data.rows).filter((t) => t && t.mint && !tokens.some((x) => x.mint === t.mint)));
-    before = data && data.nextCursor ? "&before=" + encodeURIComponent(data.nextCursor) : "";
-  } while (before);
+    const next = data && data.nextCursor;
+    if (!next || seenCursors.has(next)) break;
+    seenCursors.add(next);
+    before = "&before=" + encodeURIComponent(next);
+  }
   return tokens;
 }
 
