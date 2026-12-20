@@ -868,9 +868,9 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
   .tk_row > * { min-width: 100%; }
   .tk_backdrop { padding: 12px 6px !important; }
   .tk_info { padding: 12px; }
-  #tk_flapmode { flex-direction: column; }
-  #tk_flapmode > * { padding: 11px 14px; }
-  #tk_flapmode > * + * { border-left: none; border-top: 1px solid var(--line); }
+  #tk_flapmode, #tk_frecip, #tk_ffallback { flex-direction: column; }
+  #tk_flapmode > *, #tk_frecip > *, #tk_ffallback > * { padding: 11px 14px; }
+  #tk_flapmode > * + *, #tk_frecip > * + *, #tk_ffallback > * + * { border-left: none; border-top: 1px solid var(--line); }
   #tk_fside > * { padding: 10px 8px; font-size: 14px; }
 
   /* nft desk: one collection card per row, two item cards per row */

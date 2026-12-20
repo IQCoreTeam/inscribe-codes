@@ -254,6 +254,7 @@ function switchChain(root, chain) {
   st.sol.mine = null; st.hood.mine = null; st.bsc.mine = null;
   st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
   st.error = null; st.wouldFail = null; st.metaDone = null;
+  clearTimeout(flapQuoteTimer);
   st.flapTrade.open = false; st.flapTrade.live = null; st.flapTrade.token = "";
   try {
     history.replaceState(history.state, "", chain === "solana" ? "?view=token" : "?view=token&chain=" + chain);
@@ -590,14 +591,11 @@ function previewCurve(side, amt, taxBps = 0) {
   return { outputAmount: out, minOutputAmount: out * slip, graduationPctAfter: Math.min(100, (Math.max(0, total - nx) / thresh) * 100) };
 }
 
-function paintCurveDrawer(root) {
-  const el = root.querySelector("#tk_curve_drawer");
-  if (!el || !root.isConnected) return;
-  const tr = st.flapTrade;
-  if (st.chain !== "bsc" || !tr.open || !tr.token) { el.hidden = true; el.innerHTML = ""; return; }
-  el.hidden = false;
-  if (!flapMod) loadFlapMod().then(() => { if (root.isConnected && tr.open) paintCurveDrawer(root); }).catch(() => {});
+let flapQuoteSeq = 0;
+let flapQuoteTimer = null;
 
+function updateCurveDrawerFields(el) {
+  const tr = st.flapTrade;
   const live = tr.live;
   const amtNum = Number(tr.amount) || 0;
   const sym = (live && live.symbol) || "TOKEN";
@@ -625,75 +623,136 @@ function paintCurveDrawer(root) {
     : tr.loading ? "Working..."
     : (isBuy ? "Buy $" + sym + " on Flap" : "Sell $" + sym + " for BNB");
 
-  el.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap">
-      <span class="sm" style="color:var(--acc)">FLAP BONDING CURVE · ${esc(shortAddr(tr.token))}</span>
-      <a class="sm" href="https://bscscan.com/address/0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0" target="_blank" rel="noopener">Portal 0xe2cE...9De0 &nearr;</a>
-    </div>
-    <div class="tk-flap-grid">
-      <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
-        <div class="seg" id="tk_fside">
-          <div class="${isBuy ? "on" : ""}" data-side="buy">Buy (BNB &rarr; Token)</div>
-          <div class="${!isBuy ? "on" : ""}" data-side="sell">Sell (Token &rarr; BNB)</div>
-        </div>
-        <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
-          <div style="flex:1 1 160px;min-width:0">
-            <div class="sm" style="margin-bottom:4px">${isBuy ? "Pay (BNB)" : "Sell (" + esc(sym) + ")"}</div>
-            <input id="tk_famt" class="inp" inputmode="decimal" value="${esc(tr.amount)}" placeholder="${isBuy ? "0.05" : "1000000"}">
-          </div>
-          <div class="tk-flap-slips">
-            <span class="sm">Slippage</span>
-            ${[100, 200, 500].map((bps) => `<button type="button" class="chip tk_fslip ${tr.slippageBps === bps ? "live" : ""}" data-bps="${bps}" style="padding:4px 8px;cursor:pointer">${bps / 100}%</button>`).join("")}
-          </div>
-        </div>
-      </div>
-      <div style="border:1px solid var(--line);background:var(--bg);padding:8px 0 10px;min-width:0">
-        <div class="kv"><span>status</span><span style="color:var(--ink)">${esc(statusLabel)}</span></div>
-        <div class="kv"><span>est. output</span><span style="color:var(--acc)" id="tk_fout">${esc(outLabel)}</span></div>
-        <div class="kv"><span>min. received</span><span id="tk_fmin">${esc(minLabel)}</span></div>
-        <div class="kv"><span>fees</span><span>${esc(feeLabel)}</span></div>
-        ${live && live.reserveBnb != null ? `<div class="kv"><span>curve reserve</span><span>${esc(live.reserveBnb)} BNB</span></div>` : ""}
-        <div style="padding:6px 14px 4px">
-          <div class="sm" style="display:flex;justify-content:space-between"><span>Graduation (800M &rarr; PancakeSwap)</span><span>${gradPct.toFixed(1)}%</span></div>
-          <div class="tk-flap-bar"><div style="width:${Math.max(0, Math.min(100, gradPct)).toFixed(1)}%"></div></div>
-        </div>
-        <div style="padding:8px 14px 0">
-          <button type="button" id="tk_fexec" class="cta" style="width:100%;font-size:18px;padding:9px 14px;text-align:center" ${connected && !canSwap ? "disabled" : ""}>${esc(btnText)}</button>
-          ${tr.status ? `<div class="sm" style="margin-top:6px;color:var(--acc)">${tr.status}</div>` : ""}
-          ${tr.error ? `<div class="sm" style="margin-top:6px;color:var(--bad)">${esc(tr.error)}</div>` : ""}
-        </div>
-      </div>
-    </div>`;
-
-  for (const b of el.querySelectorAll("#tk_fside > div")) {
-    b.onclick = () => {
-      if (tr.side === b.dataset.side) return;
-      tr.side = b.dataset.side;
-      tr.amount = tr.side === "buy" ? "0.05" : "1000000";
-      tr.error = ""; tr.status = "";
-      void refreshFlapQuote(root);
-    };
-  }
+  for (const b of el.querySelectorAll("#tk_fside > div")) b.classList.toggle("on", b.dataset.side === tr.side);
+  const amtLab = el.querySelector("#tk_famt_lab");
+  if (amtLab) amtLab.textContent = isBuy ? "Pay (BNB)" : "Sell (" + sym + ")";
   const amtInp = el.querySelector("#tk_famt");
-  if (amtInp) amtInp.oninput = () => {
-    tr.amount = amtInp.value.trim();
-    tr.error = "";
-    void refreshFlapQuote(root);
-  };
-  for (const s of el.querySelectorAll(".tk_fslip")) {
-    s.onclick = () => {
-      tr.slippageBps = Number(s.dataset.bps);
-      void refreshFlapQuote(root);
-    };
+  if (amtInp) {
+    amtInp.placeholder = isBuy ? "0.05" : "1000000";
+    if (document.activeElement !== amtInp && amtInp.value !== tr.amount) amtInp.value = tr.amount;
   }
+  for (const s of el.querySelectorAll(".tk_fslip")) s.classList.toggle("live", Number(s.dataset.bps) === tr.slippageBps);
+
+  const setText = (sel, text) => { const n = el.querySelector(sel); if (n) n.textContent = text; };
+  setText("#tk_fstatus", statusLabel);
+  setText("#tk_fout", outLabel);
+  setText("#tk_fmin", minLabel);
+  setText("#tk_ffees", feeLabel);
+  const resRow = el.querySelector("#tk_fres_row");
+  if (resRow) {
+    const hasRes = !!(live && live.reserveBnb != null);
+    resRow.hidden = !hasRes;
+    if (hasRes) setText("#tk_fres", live.reserveBnb + " BNB");
+  }
+  const pct = Math.max(0, Math.min(100, gradPct)).toFixed(1);
+  setText("#tk_fgrad_pct", pct + "%");
+  const bar = el.querySelector("#tk_fgrad_bar");
+  if (bar) bar.style.width = pct + "%";
+
   const execBtn = el.querySelector("#tk_fexec");
-  if (execBtn) execBtn.onclick = () => {
-    if (!st.bsc.address) return st.connectWallet().catch((e) => alert(e.message));
-    void executeFlapSwap(root);
-  };
+  if (execBtn) {
+    execBtn.textContent = btnText;
+    execBtn.disabled = connected && !canSwap;
+  }
+  const msgEl = el.querySelector("#tk_fmsg");
+  if (msgEl) { msgEl.hidden = !tr.status; msgEl.innerHTML = tr.status || ""; }
+  const errEl = el.querySelector("#tk_ferr");
+  if (errEl) { errEl.hidden = !tr.error; errEl.textContent = tr.error || ""; }
 }
 
-let flapQuoteSeq = 0;
+function paintCurveDrawer(root) {
+  const el = root.querySelector("#tk_curve_drawer");
+  if (!el || !root.isConnected) return;
+  const tr = st.flapTrade;
+  if (st.chain !== "bsc" || !tr.open || !tr.token) {
+    clearTimeout(flapQuoteTimer);
+    el.hidden = true;
+    el.innerHTML = "";
+    delete el.dataset.boundToken;
+    return;
+  }
+  el.hidden = false;
+  if (!flapMod) loadFlapMod().then(() => { if (root.isConnected && tr.open) paintCurveDrawer(root); }).catch(() => {});
+
+  // Build the drawer DOM once per token so typing in #tk_famt never blurs focus.
+  if (el.dataset.boundToken !== tr.token) {
+    el.dataset.boundToken = tr.token;
+    el.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap">
+        <span class="sm" style="color:var(--acc)">FLAP BONDING CURVE · ${esc(shortAddr(tr.token))}</span>
+        <a class="sm" href="https://bscscan.com/address/0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0" target="_blank" rel="noopener">Portal 0xe2cE...9De0 &nearr;</a>
+      </div>
+      <div class="tk-flap-grid">
+        <div style="display:flex;flex-direction:column;gap:10px;min-width:0">
+          <div class="seg" id="tk_fside">
+            <div data-side="buy">Buy (BNB &rarr; Token)</div>
+            <div data-side="sell">Sell (Token &rarr; BNB)</div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <div style="flex:1 1 160px;min-width:0">
+              <div class="sm" id="tk_famt_lab" style="margin-bottom:4px">Pay (BNB)</div>
+              <input id="tk_famt" class="inp" inputmode="decimal" value="${esc(tr.amount)}" placeholder="0.05">
+            </div>
+            <div class="tk-flap-slips">
+              <span class="sm">Slippage</span>
+              ${[100, 200, 500].map((bps) => `<button type="button" class="chip tk_fslip" data-bps="${bps}" style="padding:4px 8px;cursor:pointer">${bps / 100}%</button>`).join("")}
+            </div>
+          </div>
+        </div>
+        <div style="border:1px solid var(--line);background:var(--bg);padding:8px 0 10px;min-width:0">
+          <div class="kv"><span>status</span><span style="color:var(--ink)" id="tk_fstatus">Flap Portal v5.29</span></div>
+          <div class="kv"><span>est. output</span><span style="color:var(--acc)" id="tk_fout">-</span></div>
+          <div class="kv"><span>min. received</span><span id="tk_fmin">-</span></div>
+          <div class="kv"><span>fees</span><span id="tk_ffees">1.25% curve</span></div>
+          <div class="kv" id="tk_fres_row" hidden><span>curve reserve</span><span id="tk_fres"></span></div>
+          <div style="padding:6px 14px 4px">
+            <div class="sm" style="display:flex;justify-content:space-between"><span>Graduation (800M &rarr; PancakeSwap)</span><span id="tk_fgrad_pct">0.0%</span></div>
+            <div class="tk-flap-bar"><div id="tk_fgrad_bar" style="width:0%"></div></div>
+          </div>
+          <div style="padding:8px 14px 0">
+            <button type="button" id="tk_fexec" class="cta" style="width:100%;font-size:18px;padding:9px 14px;text-align:center"></button>
+            <div class="sm" id="tk_fmsg" style="margin-top:6px;color:var(--acc)" hidden></div>
+            <div class="sm" id="tk_ferr" style="margin-top:6px;color:var(--bad)" hidden></div>
+          </div>
+        </div>
+      </div>`;
+
+    for (const b of el.querySelectorAll("#tk_fside > div")) {
+      b.onclick = () => {
+        if (tr.side === b.dataset.side) return;
+        clearTimeout(flapQuoteTimer);
+        tr.side = b.dataset.side;
+        tr.amount = tr.side === "buy" ? "0.05" : "1000000";
+        tr.error = ""; tr.status = "";
+        updateCurveDrawerFields(el);
+        void refreshFlapQuote(root);
+      };
+    }
+    const amtInp = el.querySelector("#tk_famt");
+    if (amtInp) amtInp.oninput = () => {
+      tr.amount = amtInp.value.trim();
+      tr.error = "";
+      updateCurveDrawerFields(el);
+      clearTimeout(flapQuoteTimer);
+      flapQuoteTimer = setTimeout(() => void refreshFlapQuote(root), 220);
+    };
+    for (const s of el.querySelectorAll(".tk_fslip")) {
+      s.onclick = () => {
+        clearTimeout(flapQuoteTimer);
+        tr.slippageBps = Number(s.dataset.bps);
+        updateCurveDrawerFields(el);
+        void refreshFlapQuote(root);
+      };
+    }
+    const execBtn = el.querySelector("#tk_fexec");
+    if (execBtn) execBtn.onclick = () => {
+      if (!st.bsc.address) return st.connectWallet().catch((e) => alert(e.message));
+      void executeFlapSwap(root);
+    };
+  }
+  updateCurveDrawerFields(el);
+}
+
 async function refreshFlapQuote(root, { keepStatus = false } = {}) {
   const tr = st.flapTrade;
   const addr = String(tr.token || "").trim();
@@ -995,22 +1054,39 @@ function feesHtml() {
 const launchLabel = () => (st.wouldFail ? "Check again" : "Launch on " + ch().venue + (picked() ? " · $" + (st.symbol || "TOKEN") + " / " + picked().symbol : ""));
 const pairNote = () => (picked() ? "$" + esc(st.symbol || "TOKEN") + " is priced and traded in " + esc(picked().symbol) + ", on the curve and after it graduates. " : "") + "The pair can't be changed after launch.";
 
-function flapSplitTotal() {
+function flapSplitBps() {
   const f = st.flap;
-  return Math.round((Number(f.mktPct) || 0) + (Number(f.divPct) || 0) + (Number(f.burnPct) || 0) + (Number(f.lpPct) || 0));
+  const isGiftV2 = f.recipientType === "xhandle" && f.giftFallback === "dividend";
+  const mktBps = Math.round(Math.max(0, Math.min(100, Number(f.mktPct) || 0)) * 100);
+  const dividendBps = isGiftV2 ? 0 : Math.round(Math.max(0, Math.min(100, Number(f.divPct) || 0)) * 100);
+  const deflationBps = Math.round(Math.max(0, Math.min(100, Number(f.burnPct) || 0)) * 100);
+  const lpBps = Math.round(Math.max(0, Math.min(100, Number(f.lpPct) || 0)) * 100);
+  return { mktBps, dividendBps, deflationBps, lpBps, totalBps: mktBps + dividendBps + deflationBps + lpBps };
+}
+
+function fmtBpsPct(bps) {
+  return bps % 100 === 0 ? String(bps / 100) : (bps / 100).toFixed(2).replace(/0$/, "");
 }
 
 function flapSplitSummaryHtml() {
   const f = st.flap;
-  const total = flapSplitTotal();
-  const ok = total === 100 && (f.recipientType !== "xhandle" || Number(f.mktPct) > 0);
-  const msg = total !== 100
-    ? "Total: " + total + "% (must equal 100%)"
-    : (f.recipientType === "xhandle" && Number(f.mktPct) <= 0 ? "Vault % must be > 0%" : "Total: 100%");
+  const { mktBps, totalBps } = flapSplitBps();
+  const ok = totalBps === 10_000 && (f.recipientType !== "xhandle" || mktBps > 0);
+  const msg = totalBps !== 10_000
+    ? "Total: " + fmtBpsPct(totalBps) + "% (must equal 100%)"
+    : (f.recipientType === "xhandle" && mktBps <= 0 ? "Vault % must be > 0%" : "Total: 100%");
   return `<span style="color:${ok ? "var(--acc)" : "var(--bad)"}">${esc(msg)}</span>`;
 }
 
 function validateBscForm() {
+  const rawBuy = String(st.buy == null ? "" : st.buy).trim();
+  if (rawBuy) {
+    if (!/^\d*(\.\d*)?$/.test(rawBuy) || rawBuy === ".") {
+      return "Opening buy must be a non-negative BNB number.";
+    }
+    const [, fraction = ""] = rawBuy.split(".");
+    if (fraction.length > 18) return "Opening buy has more than 18 decimal places.";
+  }
   const f = st.flap;
   if (f.mode !== "tax-v3") return null;
   const isGift = f.recipientType === "xhandle";
@@ -1021,18 +1097,18 @@ function validateBscForm() {
   if (!validRate(buyBps) || !validRate(sellBps) || (buyBps === 0 && sellBps === 0)) {
     return "Buy and sell tax must each be 0% or 1% to 10%, with at least one >= 1%.";
   }
-  const total = flapSplitTotal();
-  if (total !== 100) return "Tax split must total exactly 100% (currently " + total + "%).";
+  const { mktBps, dividendBps, totalBps } = flapSplitBps();
+  if (totalBps !== 10_000) return "Tax split must total exactly 100% (currently " + fmtBpsPct(totalBps) + "%).";
   if (f.recipientType === "wallet" && !/^0x[0-9a-fA-F]{40}$/.test(String(f.beneficiary || "").trim())) {
     return "Enter a valid 0x beneficiary wallet address.";
   }
   if (isGift) {
     const clean = String(f.xHandle || "").trim().replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, "").replace(/^@+/, "").split(/[/?#]/)[0].trim().toLowerCase();
     if (!/^[a-z0-9_]{1,15}$/.test(clean)) return "Enter a valid X @handle (1 to 15 letters, numbers, or underscores).";
-    if (!(Number(f.mktPct) > 0)) return "Gift Vault launches require Vault % greater than 0%.";
+    if (mktBps <= 0) return "Gift Vault launches require Vault % greater than 0%.";
     if (isGiftV2) {
       if (buyBps !== sellBps || ![100, 200, 300].includes(buyBps)) return "Gift Vault V2 (holder dividend fallback) requires matching 1%, 2%, or 3% tax.";
-      if (Number(f.divPct) !== 0) return "Gift Vault V2 manages holder dividends itself; set Dividends % to 0%.";
+      if (dividendBps !== 0) return "Gift Vault V2 manages holder dividends itself; set Dividends % to 0%.";
     }
   }
   return null;
@@ -1197,7 +1273,7 @@ function doneHtml() {
 
 // ── wiring + flow ───────────────────────────────────────────────────────────
 function wireModalClose(modal, locked) {
-  const close = () => { st.open = false; st.flapTrade.open = false; modal.innerHTML = ""; };
+  const close = () => { clearTimeout(flapQuoteTimer); st.open = false; st.flapTrade.open = false; modal.innerHTML = ""; };
   for (const el of modal.querySelectorAll(".tk_close")) el.onclick = close;
   const back = modal.querySelector(".tk_backdrop");
   if (back && !locked) back.onclick = (e) => { if (e.target === back) close(); };
@@ -1810,11 +1886,7 @@ async function launchBsc(root) {
   const f = st.flap;
   const isTax = f.mode === "tax-v3";
   const isGift = isTax && f.recipientType === "xhandle";
-  const isGiftV2 = isGift && f.giftFallback === "dividend";
-  const mktBps = Math.round(Math.max(0, Math.min(100, Number(f.mktPct) || 0)) * 100);
-  const dividendBps = isGiftV2 ? 0 : Math.round(Math.max(0, Math.min(100, Number(f.divPct) || 0)) * 100);
-  const deflationBps = Math.round(Math.max(0, Math.min(100, Number(f.burnPct) || 0)) * 100);
-  const lpBps = Math.round(Math.max(0, Math.min(100, Number(f.lpPct) || 0)) * 100);
+  const { mktBps, dividendBps, deflationBps, lpBps } = flapSplitBps();
   const cleanHandle = isGift ? flap.normalizeXHandle(f.xHandle) : "";
 
   liveProgress(root, 42, "preparing Flap launch");
