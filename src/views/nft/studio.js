@@ -362,7 +362,7 @@ function phaseCardsHtml(unit) {
                 <div style="margin-top:8px">
                   <div class="fl">Allowlist wallets (one per line or comma-separated; inscribed on Solana at deploy)</div>
                   <textarea class="inp ns_pwallets" data-pi="${idx}" rows="3" placeholder="Paste Solana wallet addresses…">${esc(p.walletText)}</textarea>
-                  <div class="cm" style="margin-top:4px">${parsed.wallets.length} valid wallet${parsed.wallets.length === 1 ? "" : "s"}${parsed.invalid.length ? ` · <span style="color:var(--bad)">${parsed.invalid.length} invalid (${esc(parsed.invalid[0])})</span>` : ""}${p.rootPreview ? ` · root <code>${esc(p.rootPreview.slice(0, 14))}…</code>` : ""}</div>
+                  <div class="cm ns_pwstats" data-pi="${idx}" style="margin-top:4px">${parsed.wallets.length} valid wallet${parsed.wallets.length === 1 ? "" : "s"}${parsed.invalid.length ? ` · <span style="color:var(--bad)">${parsed.invalid.length} invalid (${esc(parsed.invalid[0])})</span>` : ""}${p.rootPreview ? ` · root <code>${esc(p.rootPreview.slice(0, 14))}…</code>` : ""}</div>
                 </div>` : ""}
               ${p.gate === "token" ? `
                 <div class="nf-phgrid" style="margin-top:8px">
@@ -632,16 +632,24 @@ function wire(root, modal) {
   all(".ns_pmint", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].mint = el.value.trim(); }; });
   all(".ns_pmin", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].minAmount = el.value.trim(); }; });
   all(".ns_pcol", (el) => { el.oninput = () => { st.phases[Number(el.dataset.pi)].collection = el.value.trim(); }; });
-  all(".ns_pwallets", (el) => { el.oninput = () => {
+  all(".ns_pwallets", (el) => {
     const idx = Number(el.dataset.pi);
-    const p = st.phases[idx];
-    p.walletText = el.value;
-    const { wallets } = parseWalletList(el.value);
-    if (!wallets.length) { p.rootPreview = ""; return; }
-    buildMerkleTree(wallets).then(({ rootHex }) => {
-      if (st.phases[idx] === p && p.walletText === el.value) { p.rootPreview = rootHex; }
-    }).catch(() => {});
-  }; });
+    const renderStats = (parsed, rootHex) => {
+      const box = modal.querySelector(`.ns_pwstats[data-pi="${idx}"]`);
+      if (!box) return;
+      box.innerHTML = `${parsed.wallets.length} valid wallet${parsed.wallets.length === 1 ? "" : "s"}${parsed.invalid.length ? ` · <span style="color:var(--bad)">${parsed.invalid.length} invalid (${esc(parsed.invalid[0])})</span>` : ""}${rootHex ? ` · root <code>${esc(rootHex.slice(0, 14))}…</code>` : ""}`;
+    };
+    el.oninput = () => {
+      const p = st.phases[idx];
+      p.walletText = el.value;
+      const parsed = parseWalletList(el.value);
+      if (!parsed.wallets.length) { p.rootPreview = ""; renderStats(parsed, ""); return; }
+      renderStats(parsed, p.rootPreview);
+      buildMerkleTree(parsed.wallets).then(({ rootHex }) => {
+        if (st.phases[idx] === p && p.walletText === el.value) { p.rootPreview = rootHex; renderStats(parsed, rootHex); }
+      }).catch(() => {});
+    };
+  });
 
   // step 5
   all(".ns_resume", (el) => { el.onclick = () => { st.resumeSlug = el.dataset.slug; runDeploy(root); }; });

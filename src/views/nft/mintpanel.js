@@ -6,7 +6,7 @@ import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { tensorItem } from "../../services/markets.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
-import { parseWalletList, isSolanaPubkey } from "../../chain/merkle.js";
+import { buildMerkleTree, parseWalletList, isSolanaPubkey } from "../../chain/merkle.js";
 import { statusOf, chainOf, priceOf, amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
 import { session, addr, connectWallet, ensureBurner } from "./session.js";
 
@@ -78,7 +78,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     manageOpen: false,
     manageBusy: false,
     manageError: null,
-    manageDraft: { gate: "merkle", price: "0", maxMints: "", perWallet: "1", startAt: "", endAt: "", walletText: "", mint: "", minAmount: "1", collection: "" },
+    manageDraft: { gate: "merkle", price: "0", maxMints: "", perWallet: "1", startAt: "", endAt: "", walletText: "", rootPreview: "", mint: "", minAmount: "1", collection: "" },
   };
   const q = (sel) => el.querySelector(sel);
 
@@ -173,7 +173,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
           <div style="margin-top:8px">
             <div class="fl">Wallet addresses (one per line or comma-separated)</div>
             <textarea class="inp" id="mp_mg_wallets" rows="3" placeholder="Paste Solana wallet addresses…">${esc(d.walletText)}</textarea>
-            <div class="cm" style="margin-top:4px">${parsedWl.wallets.length} valid wallet${parsedWl.wallets.length === 1 ? "" : "s"}${parsedWl.invalid.length ? ` · <span style="color:var(--bad)">${parsedWl.invalid.length} invalid</span>` : ""}</div>
+            <div class="cm" id="mp_mg_wstats" style="margin-top:4px">${parsedWl.wallets.length} valid wallet${parsedWl.wallets.length === 1 ? "" : "s"}${parsedWl.invalid.length ? ` · <span style="color:var(--bad)">${parsedWl.invalid.length} invalid</span>` : ""}${d.rootPreview ? ` · root <code>${esc(d.rootPreview.slice(0, 14))}…</code>` : ""}</div>
           </div>` : ""}
         ${d.gate === "token" ? `
           <div class="nf-phgrid" style="margin-top:8px">
@@ -314,7 +314,22 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     on("#mp_mg_pw", (n) => { n.oninput = () => { d.perWallet = n.value; }; });
     on("#mp_mg_start", (n) => { n.oninput = () => { d.startAt = n.value; }; });
     on("#mp_mg_end", (n) => { n.oninput = () => { d.endAt = n.value; }; });
-    on("#mp_mg_wallets", (n) => { n.oninput = () => { d.walletText = n.value; paint(true); }; });
+    on("#mp_mg_wallets", (n) => {
+      const renderStats = (parsed, rootHex) => {
+        const box = q("#mp_mg_wstats");
+        if (!box) return;
+        box.innerHTML = `${parsed.wallets.length} valid wallet${parsed.wallets.length === 1 ? "" : "s"}${parsed.invalid.length ? ` · <span style="color:var(--bad)">${parsed.invalid.length} invalid (${esc(parsed.invalid[0])})</span>` : ""}${rootHex ? ` · root <code>${esc(rootHex.slice(0, 14))}…</code>` : ""}`;
+      };
+      n.oninput = () => {
+        d.walletText = n.value;
+        const parsed = parseWalletList(n.value);
+        if (!parsed.wallets.length) { d.rootPreview = ""; renderStats(parsed, ""); return; }
+        renderStats(parsed, d.rootPreview);
+        buildMerkleTree(parsed.wallets).then(({ rootHex }) => {
+          if (d.walletText === n.value) { d.rootPreview = rootHex; renderStats(parsed, rootHex); }
+        }).catch(() => {});
+      };
+    });
     on("#mp_mg_mint", (n) => { n.oninput = () => { d.mint = n.value.trim(); }; });
     on("#mp_mg_min", (n) => { n.oninput = () => { d.minAmount = n.value.trim(); }; });
     on("#mp_mg_col", (n) => { n.oninput = () => { d.collection = n.value.trim(); }; });
@@ -362,6 +377,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
         ops: [{ op: "add", config: cfg }],
       });
       d.walletText = "";
+      d.rootPreview = "";
       st.manageOpen = false;
       await refreshPhases();
     } catch (e) {
