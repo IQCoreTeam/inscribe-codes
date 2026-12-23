@@ -41,6 +41,8 @@ export const listings = (slug, limit = 200) => read("/c/" + slug + "/listings?li
 export const market = async () => (await read("/market")).collections || [];
 export const held = async (wallet) => (await read("/owner/" + wallet)).items || [];
 export const assetInfo = (address) => read("/asset/" + address);
+// Every phase of a collection, each judged for `wallet` when one is given.
+export const phases = (slug, wallet) => read("/c/" + slug + "/phase" + (wallet ? "?wallet=" + wallet : ""));
 
 // The stock-token currencies this visitor may price and pay in. The backend
 // decides by region and returns an empty list where they are not offered. This

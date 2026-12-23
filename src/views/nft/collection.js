@@ -1,7 +1,8 @@
 // Collection page (design/NFT Launchpad Flow v5): header + item grid on the
 // left, the mint panel on the right. Unminted items are SEALED (no art before
 // mint; a sealed cell's rarity would leak the next sequential item). The mint
-// panel is its own module (mintpanel.js), shared with the market.
+// panel is its own module (mintpanel.js), shared with the market. The creator
+// also gets Manage phases (design/Phases C Manage): every change is on chain.
 import { esc, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { imgUrl } from "../../services/gateway.js";
@@ -9,7 +10,9 @@ import { tensorCollection } from "../../services/markets.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { frame, statusOf, coverOf, unitChip } from "./launchpad.js";
 import { mountMintPanel } from "./mintpanel.js";
-import { paintWalletPill } from "./session.js";
+import { session, addr, ensureBurner, paintWalletPill } from "./session.js";
+import { mountPhases, describeGates, MAX_PHASES } from "./phases.js";
+import { connect as rpcConnect } from "../../chain/rpc.js";
 
 const PAGE = 500;
 const TIER_LABEL = { legendary: "Legendary", epic: "EPIC", rare: "RARE" };
@@ -42,6 +45,7 @@ export async function render(root, slug) {
             <a class="btn2" href="https://solscan.io/account/${esc(col.collection)}" target="_blank" rel="noopener">Collection on chain</a>
             <a class="btn2" href="?view=nft&market=${esc(col.slug)}">Market</a>
             ${(col.chain || "solana") === "solana" ? `<a class="btn2" href="${esc(tensorCollection(col.collection))}" target="_blank" rel="noopener">Tensor</a>` : ""}
+            <button class="btn" id="nc_manage" hidden>Manage phases</button>
           </div>
         </div>
       </div>
@@ -55,8 +59,8 @@ export async function render(root, slug) {
     </div>
     <div class="nf-colright" id="nc_panel"></div>
   </div>
-</div>`;
-
+</div>
+<div id="nc_modal"></div>`;
 
   const desc = body.querySelector("#nc_desc"), dmore = body.querySelector("#nc_descmore");
   if (desc.scrollHeight > desc.clientHeight + 2) {
@@ -71,8 +75,44 @@ export async function render(root, slug) {
   };
   // The grid cell lights up and the counts move once a mint lands.
   const panel = mountMintPanel(body.querySelector("#nc_panel"), col, { onMinted: (c) => { st.col = c; st.items = []; loadItems(root); } });
-  paintWalletPill(root.querySelector("#nav_wallet"), panel.repaint);
+  // Only the wallet that owns the collection sees Manage phases.
+  const manage = body.querySelector("#nc_manage");
+  const onWallet = () => { manage.hidden = addr() !== col.creator; panel.repaint(); };
+  manage.onclick = () => openManage(body.querySelector("#nc_modal"), panel);
+  paintWalletPill(root.querySelector("#nav_wallet"), onWallet);
+  manage.hidden = addr() !== col.creator;
   loadItems(root);
+}
+
+async function openManage(modal, panel) {
+  const col = st.col;
+  modal.innerHTML = `
+<div class="nf-overlay" id="nc_mov"><div class="win nf-manage">
+  <div class="wh"><span>Manage phases</span><span style="color:#8dffa0">${esc(col.name)}</span><span class="wh-right wh-x" id="nc_mx">x</span></div>
+  <div class="nf-managebody">
+    <div id="nc_phases"><div class="ttyspin cm">Loading phases…</div><div class="phskel"></div><div class="phskel"></div></div>
+    <div class="phnote" style="margin-top:12px">Price, time, supply and per-wallet limit can be changed later. Who can mint is fixed when a phase is created. Every add, edit or delete is one signature.</div>
+  </div>
+</div></div>`;
+  const overlay = modal.querySelector("#nc_mov"), box = modal.querySelector("#nc_phases");
+  overlay.onclick = (e) => { if (e.target === overlay) modal.innerHTML = ""; };
+  modal.querySelector("#nc_mx").onclick = () => { modal.innerHTML = ""; };
+  const load = async () => {
+    let phases;
+    try { phases = (await nft.phases(col.slug)).phases; await describeGates(phases); }
+    catch (e) { if (box.isConnected) box.innerHTML = `<div class="cm" style="color:var(--bad)">Could not load the phases: ${esc(e.message)}</div>`; return; }
+    if (!box.isConnected) return;
+    const u = nft.curOf(col);
+    mountPhases(box, {
+      phases, cur: u, slug: col.slug, reload: () => { load(); panel.repaint(); },
+      head: st.col.minted.toLocaleString("en-US") + " / " + col.maxSupply.toLocaleString("en-US") + " minted · priced in " + (u ? u.symbol : "SOL"),
+      apply: async (change, onStep) => {
+        const { changePhase } = await import("../../chain/nft-deploy.js");
+        await changePhase({ connection: rpcConnect(), wallet: session.wallet, ensureBurner, col, change, full: phases.length >= MAX_PHASES, onStep });
+      },
+    });
+  };
+  load();
 }
 
 // Items arrive 500 at a time and are drawn as they land; minted indexes are

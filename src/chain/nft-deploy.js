@@ -12,6 +12,7 @@ import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck } from "./bu
 import { writeFeedRow } from "./feed.js";
 import { base58 } from "./wallets.js";
 import { bytesToBase64, base64ToBytes, sha256Hex } from "./nft.js";
+import { buildMerkleTree, parseWalletList } from "./merkle.js";
 import { call, collection as getCollection } from "../services/nft-backend.js";
 import { notify } from "../services/gateway.js";
 import { compressImage, encodeCollectionItem } from "../ui/image.js";
@@ -46,6 +47,81 @@ export function pendingFinalizations(wallet) {
         : [];
     });
   } catch (e) { return []; }
+}
+
+// A collection is deployed with one open phase at its price. Anything else the
+// creator set up (more phases, a gate, a window, a cap, a name) takes a second,
+// creator-signed transaction.
+export const hasCustomPhases = (phases) => phases.length > 1 ||
+  phases.some((p) => p.gate !== "open" || p.startAt || p.endAt || p.maxMints || p.perWallet || p.name !== "Public");
+
+const listBytes = (walletText) => new TextEncoder().encode(parseWalletList(walletText).text).length;
+
+// A wallet list goes on chain as an inscription; the phase stores its Merkle
+// root and the inscription's signature, so anyone can rebuild the proofs.
+async function inscribeAllowlist(connection, burner, walletText) {
+  const { wallets, text } = parseWalletList(walletText);
+  const { rootHex } = await buildMerkleTree(wallets);
+  return { root: rootHex, listSig: await writer.codeIn({ connection, signer: burner }, text, "allowlist.txt", 0, "text/plain") };
+}
+
+// A phase (views/nft/phases.js) as /creator/phases-tx takes it. `list` is the
+// freshly inscribed wallet list of a drafted list phase.
+const phaseConfig = (p, list) => ({
+  name: p.name, price: p.priceLamports, startAt: p.startAt, endAt: p.endAt, maxMints: p.maxMints, perWallet: p.perWallet, gate: p.gate,
+  ...(p.gate === "merkle" ? list || { root: p.gateInfo.root, listSig: p.gateInfo.listSig }
+    : p.gate === "token" ? { mint: p.gateInfo.mint, minAmount: p.gateInfo.minAmount }
+    : p.gate === "nft" ? { collection: p.gateInfo.collection } : {}),
+});
+
+// Build, creator-sign, send and confirm a phase change. The burner pays the
+// fee when there is one. Returns the last signature: its memo carries the
+// phase names, which the backend records from the landed transaction.
+async function sendPhaseChange({ connection, wallet, burner, collection, body }) {
+  const admin = wallet.publicKey.toBase58();
+  const res = await call("/creator/phases-tx", { collection, admin, payer: burner ? burner.publicKey.toBase58() : admin, ...body });
+  if (res.status !== 200) throw new Error((res.json && res.json.error) || "could not build the phase change (" + res.status + ")");
+  let sig;
+  for (const b64 of res.json.transactions) {
+    const signed = await wallet.signTransaction(Transaction.from(base64ToBytes(b64)));
+    if (burner) signed.partialSign(burner);
+    sig = await connection.sendRawTransaction(signed.serialize());
+    if (!(await confirmOrCheck(connection, sig, signed.recentBlockhash, res.json.lastValidBlockHeight))) {
+      throw new Error("the phase change was not confirmed");
+    }
+  }
+  return sig;
+}
+
+const recordPhaseNames = async (slug, signature) => {
+  const r = await call("/c/" + slug + "/phases-landed", { signature });
+  if (r.status !== 200) throw new Error((r.json && r.json.error) || "phase names were not recorded (" + r.status + ")");
+};
+
+// Manage phases: one change to a live collection. A new wallet list is paid for
+// and inscribed by the burner first (one funding approval), then the creator
+// signs the change itself.
+//   change: { mode: new|edit|replace|delete, phase, prev }; full: the collection
+//   already has the most phases it can hold.
+export async function changePhase({ connection, wallet, ensureBurner, col, change: { mode, phase, prev }, full, onStep }) {
+  let burner, list;
+  if (phase && phase.walletText) {
+    burner = await ensureBurner();
+    onStep("Approve the list upload in your wallet…");
+    await topUp(connection, wallet, burner.publicKey,
+      estimateCost(listBytes(phase.walletText), { accountRent: await getAccountRent(connection, burner.publicKey) }).total + 1_000_000);
+    onStep("Uploading the wallet list…");
+    list = await inscribeAllowlist(connection, burner, phase.walletText);
+  }
+  const add = { op: "add", config: phase && phaseConfig(phase, list) }, remove = { op: "remove", id: prev && prev.id };
+  // A replaced list is a new phase; the old one goes in the same transaction.
+  const ops = mode === "delete" ? [remove] : mode === "edit" ? [{ op: "update", id: prev.id, config: add.config }]
+    : mode === "replace" ? (full ? [remove, add] : [add, remove]) : [add];
+  onStep("Approve the phase change in your wallet…");
+  const sig = await sendPhaseChange({ connection, wallet, burner, collection: col.collection, body: { ops } });
+  onStep("Saving…");
+  if (mode !== "delete") await recordPhaseNames(col.slug, sig);
+  if (burner) await sweep(connection, burner, wallet.publicKey).catch(() => {});
 }
 
 // One funding transfer covers: manifest inscription (the first write carries
@@ -177,18 +253,36 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
       stagingId: staged.stagingId, manifestJson: staged.manifestJson, collectionJson: staged.collectionJson,
       itemCount: staged.itemCount, deployFeeLamports: staged.deployFeeLamports,
       preserveOriginalWebp: Boolean(spec.preserveOriginalWebp),
+      phases: spec.phases,
     });
     saveProgress(slug, p);
   }
 
-  // 2. Fund once (manifest + collection.json + deploy tx + optional logo/banner).
+  // 2. Fund once (manifest + collection.json + deploy tx + optional logo/banner + wallet lists).
+  const customPhases = hasCustomPhases(p.phases || []);
   if (!p.deploySig && !p.funded) {
     stage("funding");
     let budget = await deployBudget(connection, burner, p);
     const extraImgs = (spec.logo ? 1 : 0) + (spec.banner ? 1 : 0);
     if (extraImgs) budget += extraImgs * estimateCost(Math.ceil((160 * 1024 * 4) / 3) + 128, { accountRent: 0 }).total;
+    if (customPhases) {
+      for (const ph of p.phases) if (ph.walletText) budget += estimateCost(listBytes(ph.walletText), { accountRent: 0 }).total;
+      budget += 1_000_000; // phase transaction fees
+    }
     await topUp(connection, wallet, burner.publicKey, budget);
     p.funded = true; saveProgress(slug, p);
+  }
+
+  // 2b. Inscribe the wallet lists of list phases.
+  if (customPhases) {
+    p.phaseLists = p.phaseLists || {};
+    for (let i = 0; i < p.phases.length; i++) {
+      if (p.phases[i].walletText && !p.phaseLists[i]) {
+        stage("phases_list", { name: p.phases[i].name });
+        p.phaseLists[i] = await inscribeAllowlist(connection, burner, p.phases[i].walletText);
+        saveProgress(slug, p);
+      }
+    }
   }
 
   // 3. Inscribe the manifest.
@@ -248,6 +342,7 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
       wallet: who, burner: burnerPk, name: p.name, stagingId: p.stagingId, itemCount: p.itemCount,
       manifestSig: p.manifestSig, metaSig: p.metaSig, collection, registry: d.json.registry,
       deploySig, confirmed: false, lastValidBlockHeight: d.json.lastValidBlockHeight,
+      phases: p.phases, phaseLists: p.phaseLists, phasesSig: p.phasesSig,
     };
     if (!saveProgress(slug, p)) {
       throw new Error("Could not save the signed deployment. Free up browser storage and retry.");
@@ -285,6 +380,17 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
   // Older receipts kept the collection keypair instead of its address.
   collection ||= Keypair.fromSecretKey(Uint8Array.from(p.collectionSecret)).publicKey.toBase58();
 
+  // The creator's phases replace the open one the deploy created. This is the
+  // creator's own signature: the registry answers to their wallet, not the burner.
+  if (customPhases && !p.phasesSig) {
+    stage("phases");
+    p.phasesSig = await sendPhaseChange({
+      connection, wallet, burner, collection,
+      body: { phases: p.phases.map((ph, i) => phaseConfig(ph, p.phaseLists[i])), replaceDefault: true },
+    });
+    saveProgress(slug, p);
+  }
+
   stage("finalize");
   const f = await call("/creator/finalize", { stagingId: p.stagingId, deploySig: p.deploySig });
   if (f.status !== 200) {
@@ -296,6 +402,8 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
       throw new Error((f.json && f.json.error) || "finalize failed (" + f.status + ")");
     }
   }
+  // The collection exists for the backend only now, so the names go in after.
+  if (p.phasesSig) await recordPhaseNames(slug, p.phasesSig);
   const refundLamports = await sweep(connection, burner, wallet.publicKey).catch(() => null);
   clearProgress(slug);
   const result = { slug, name: p.name || spec.name || slug, collection, registry: p.registry, deploySig: p.deploySig, itemCount: p.itemCount, refundLamports };

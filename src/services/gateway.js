@@ -87,6 +87,8 @@ export const posterUrl = (sig) => GATEWAYS[0] + "/img/" + sig;
 // An inscribed video or audio file, streamed by byte range.
 export const mediaUrl = (sig) => GATEWAYS[0] + "/media/" + sig;
 export const metaUrl = (sig) => GATEWAYS[0] + "/token-meta/" + sig;
+// The raw body of any inscription (a phase's wallet list, for one).
+export const dataUrl = (sig) => GATEWAYS[0] + "/data/" + sig;
 // The coin's inscribed metadata JSON (description, links, attributes); null when unknown.
 export const readTokenMeta = (sig) => gwFetch("/token-meta/" + sig);
 export const renderUrl = (sig) => GATEWAYS[0] + "/render/" + sig;

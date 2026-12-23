@@ -1,13 +1,15 @@
 // Launch a collection (design/NFT Launchpad Flow v5 + Art Helper v5): the
 // creator wizard. Steps: 0 what are you launching, 1 details, 2 items (art
-// helper: generate / hand-craft / folder), 3 check, 4 mint settings, 5 deploy,
+// helper: generate / hand-craft / folder), 3 check, 4 mint settings and sale
+// phases (design/Phases A Launch), 5 deploy,
 // 6 progress, 7 live. Ends in the deploy engine: one funding signature,
 // staged progress, resume on interruption.
 import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import { typeLabels } from "../../ui/tty.js";
 import { call, currencies } from "../../services/nft-backend.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
-import { deploy, pendingFinalizations } from "../../chain/nft-deploy.js";
+import { deploy, pendingFinalizations, hasCustomPhases } from "../../chain/nft-deploy.js";
+import { mountPhases, newPhase, inOrder, gateLabel, priceLabel, windowLabel } from "./phases.js";
 import { fileToBitmap, bitmapToImageData, compositeImageData, compositeDataUrl } from "../../ui/image.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
 
@@ -18,7 +20,9 @@ const st = {
   layers: [], sel: 0, supply: 100, mainPicks: null, generated: null, confirm: false, showMeta: false,
   handItems: [], selItem: 0,
   folderItems: null, folderReport: null, folderImport: 0, preserveOriginalWebp: false,
-  priceSol: "0.01", royaltyPct: "5", sequential: false,
+  royaltyPct: "5", sequential: false,
+  // Sale phases (views/nft/phases.js). A new collection starts with one Public phase.
+  phases: [newPhase()],
   // Stock tokens offered to this visitor, each with its issuer (empty = SOL
   // only), and the chosen one: null prices the collection in SOL.
   stocks: [], currency: null,
@@ -28,7 +32,7 @@ const st = {
 export function open(root) {
   st.folderImport++; st.preserveOriginalWebp = false;
   st.step = 0; st.resumeSlug = null; st.error = null; st.result = null; st.deploying = false; st.generated = null; st.confirm = false;
-  st.currency = null;
+  st.currency = null; st.phases = [newPhase()];
   currencies().then((list) => { st.stocks = list; if (st.step === 4) paint(root); });
   paint(root);
 }
@@ -328,18 +332,17 @@ function settingsHtml() {
       <div><div class="fl">Token</div><select class="csel ns-sel" id="ns_token" ${st.currency ? "" : "disabled"}>${st.currency
         ? st.stocks.filter((c) => c.issuer === st.currency.issuer).map((c) => `<option value="${esc(c.mint)}" ${c === st.currency ? "selected" : ""}>${esc(c.symbol)} · ${esc(c.name || c.symbol)}</option>`).join("")
         : "<option>SOL</option>"}</select></div>` : ""}
-      <div><div class="fl">Price (${st.currency ? esc(st.currency.symbol) : "SOL"})</div><input class="inp" id="ns_price" value="${esc(st.priceSol)}"></div>
       <div><div class="fl">Supply</div><input class="inp" value="${n}" readonly></div>
       <div><div class="fl">Royalties (%)</div><input class="inp" id="ns_royalty" value="${esc(st.royaltyPct)}"></div>
       <div class="span2"><div class="fl">Payout wallet</div><input class="inp" value="${esc(shortAddr(addr()))} (you)" readonly></div>
     </div>
     <div class="nf-opts">
       <div class="nf-opt"><div class="fl">Assignment</div><div class="seg lab"><div class="${st.sequential ? "" : "on"} ns_assign" data-s="0">Random</div><div class="${st.sequential ? "on" : ""} ns_assign" data-s="1">Sequential</div></div></div>
-      <div class="nf-opt"><div class="fl">Allowlist phase</div><div class="cm">Mint lists arrive with the manage update. Until then every mint is public.</div></div>
       <div class="nf-opt"><div class="fl">Reveal</div><div class="cm">Instant. Each item is revealed the moment it is minted; delayed reveal is not offered here.</div></div>
     </div>
+    <div id="ns_phases" style="margin-top:14px"></div>
     <div class="cm" style="margin-top:10px">Platform fee is 5% of the price, paid by the minter on top. Minters also pay their own inscription (~0.0135 SOL). Nothing up front from you except the deploy fee.</div>
-    ${st.currency ? `<div class="cm" style="margin-top:6px">Minted, listed and sold in ${esc(st.currency.symbol)} only · fixed at deploy. Minters need ${esc(st.currency.symbol)} (${esc(st.currency.issuer)}) in their wallet; the price goes straight to your wallet's ${esc(st.currency.symbol)} account.</div>` : ""}
+    ${st.currency ? `<div class="cm" style="margin-top:6px">Every phase is priced in ${esc(st.currency.symbol)}. Minted, listed and sold in ${esc(st.currency.symbol)} only · fixed at deploy. Minters need ${esc(st.currency.symbol)} (${esc(st.currency.issuer)}) in their wallet; the price goes straight to your wallet's ${esc(st.currency.symbol)} account.</div>` : ""}
     ${err()}
     ${nav(true, true)}`;
 }
@@ -358,19 +361,25 @@ function deployHtml() {
   const n = (items() || []).length;
   const fee = DEPLOY_FEE(n);
   const est = fee + 20_000_000;
+  const two = hasCustomPhases(st.phases), lists = st.phases.some((p) => p.walletText);
   return `
-    <div data-tty class="nf-h">Deploy: one signature, we do the rest</div>
+    <div data-tty class="nf-h">Deploy: ${two ? "two signatures" : "one signature"}, we do the rest</div>
     <div style="margin:18px 0 0;text-align:center;padding:16px 0 6px">
       <div class="nf-bignum">≈ ${(est / 1e9).toFixed(3)} <small>SOL</small></div>
       <div class="cm" style="margin-top:10px">Estimated for ${n} items. The exact amount is computed from your files right before the signature; anything left comes back.</div>
     </div>
+    <div class="phsum">
+      <span class="fl">Phase</span><span class="fl">Who</span><span class="fl">Price</span><span class="fl">When</span>
+      ${inOrder(st.phases).map((p) => `<span class="n">${esc(p.name)}</span><span>${esc(gateLabel(p))}</span><span>${esc(priceLabel(p, st.currency))}</span><span class="w">${esc(windowLabel(p))}</span>`).join("")}
+    </div>
+    <div class="cm" style="margin-top:8px">${two ? `2 signatures: the first deploys the collection, the second creates your ${st.phases.length === 1 ? "phase" : st.phases.length + " phases"}${lists ? " after the wallet lists are uploaded." : "."}` : "1 signature. The Public phase is created with the collection."}</div>
     <details class="nf-details" style="margin-top:14px"><summary>details ▸</summary><div style="border:1px solid var(--line);margin-top:4px">
       <div class="kv"><span>deploy fee (covers the Arweave staging + platform)</span><span>${fmtSol(fee)}</span></div>
       <div class="kv"><span>manifest + collection.json on chain</span><span>~0.01 SOL</span></div>
       <div class="kv"><span>collection + registry rent, tx fees</span><span>~0.01 SOL <span class="cm">unused part refunded</span></span></div>
       <div class="kv"><span>to</span><span>your burner <span class="cm">(derived from your wallet, swept back after)</span></span></div>
     </div></details>
-    <div class="cm" style="margin-top:10px">Your browser ${st.preserveOriginalWebp ? "uploads the original WebPs" : "compresses and uploads the images"} first, then asks for the one signature. When it finishes, ${esc(shortAddr(addr()))} holds the collection authority and receives the mint price.</div>
+    <div class="cm" style="margin-top:10px">Your browser ${st.preserveOriginalWebp ? "uploads the original WebPs" : "compresses and uploads the images"} first, then asks for the ${two ? "first" : "one"} signature. When it finishes, ${esc(shortAddr(addr()))} holds the collection authority and receives the mint price.</div>
     ${err()}
     <button class="btn ns_deploy" style="margin-top:14px;padding:14px 0;font-size:16px;width:100%">Sign and pay</button>
     <div class="cm ns_back" style="margin-top:12px;text-align:center;cursor:pointer;text-decoration:underline">← back</div>`;
@@ -525,9 +534,15 @@ function wire(root, modal) {
   });
   // step 4
   // A provider's first token is its most liquid one (the list arrives in that order).
-  on("#ns_provider", (el) => { el.onchange = () => { st.currency = st.stocks.find((c) => c.issuer === el.value) || null; paint(root); }; });
-  on("#ns_token", (el) => { el.onchange = () => { st.currency = st.stocks.find((c) => c.mint === el.value); paint(root); }; });
-  on("#ns_price", (el) => { el.oninput = () => { st.priceSol = el.value; }; });
+  // Phase prices are kept in the currency's raw unit, so a currency change rescales them.
+  const setCurrency = (next) => {
+    const shift = 10 ** ((next ? next.decimals : 9) - (st.currency ? st.currency.decimals : 9));
+    for (const p of st.phases) p.priceLamports = Math.round(p.priceLamports * shift);
+    st.currency = next; paint(root);
+  };
+  on("#ns_provider", (el) => { el.onchange = () => setCurrency(st.stocks.find((c) => c.issuer === el.value) || null); });
+  on("#ns_token", (el) => { el.onchange = () => setCurrency(st.stocks.find((c) => c.mint === el.value)); });
+  on("#ns_phases", (el) => mountPhases(el, { phases: st.phases, cur: st.currency, head: "Sale phases · who can mint, when, at what price" }));
   on("#ns_royalty", (el) => { el.oninput = () => { st.royaltyPct = el.value; }; });
   all(".ns_assign", (el) => { el.onclick = () => { st.sequential = el.dataset.s === "1"; paint(root); }; });
 
@@ -635,6 +650,8 @@ const STAGES = {
   compress: (x) => [2 + Math.round((x.done / x.total) * 38), "compressing " + x.done + " / " + x.total, false],
   stage: (x) => [4 + Math.round((x.done / x.total) * 38), "uploading " + x.done + " / " + x.total + " to Arweave", false],
   funding: () => [46, "approve the funding transfer in your wallet…", false],
+  phases_list: (x) => [49, "uploading the wallet list · " + x.name, false],
+  phases: () => [92, "creating your phases · approve in your wallet (signature 2 of 2)", false],
   manifest: () => [52, "manifest inscribed on Solana", true],
   logo: () => [66, "logo inscribed", true],
   banner: () => [70, "banner inscribed", true],
@@ -668,8 +685,10 @@ async function runDeploy(root) {
     const burner = await ensureBurner();
     const spec = st.resumeSlug ? { slug: st.resumeSlug } : {
       slug: st.slug, name: st.name.trim(), symbol: st.symbol.trim(), description: st.description.trim(),
-      // Raw units of the chosen currency.
-      price: Math.round(parseFloat(st.priceSol || "0") * 10 ** (st.currency ? st.currency.decimals : 9)) || 0,
+      // The registry's own price (raw units of the chosen currency): the Public
+      // phase's, or the dearest phase when nothing is public.
+      price: (st.phases.find((p) => p.gate === "open") || [...st.phases].sort((a, b) => b.priceLamports - a.priceLamports)[0]).priceLamports,
+      phases: st.phases,
       currency: st.currency ? st.currency.mint : "SOL",
       royaltyBps: Math.round(parseFloat(st.royaltyPct || "0") * 100) || 0,
       sequential: st.sequential,
