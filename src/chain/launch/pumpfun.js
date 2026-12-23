@@ -29,6 +29,17 @@ const LOOKUP_TABLE = new PublicKey("AtRe4mry44Hv6dLcaboy5jTB651XjAiSe2db5nBbhdWP
 export const pumpQuoteMints = async (connection) =>
   new Set((await new OnlinePumpSdk(connection).fetchSupportedQuoteMints()).map((q) => q.mint.toBase58()));
 
+// Parse a decimal opening-buy string into raw quote units (u64 BN).
+export function parseQuoteAmount(buy, decimals) {
+  const raw = String(buy == null ? "0" : buy).trim() || "0";
+  if (!/^(?:\d+(?:\.\d*)?|\.\d+)$/.test(raw)) throw new Error("the opening buy must be a number");
+  const [whole, fraction = ""] = raw.split(".");
+  if (fraction.length > decimals) throw new Error("the opening buy has more decimal places than this pair allows (" + decimals + ")");
+  const quoteAmount = new BN((whole || "0") + fraction.padEnd(decimals, "0"), 10);
+  if (quoteAmount.bitLength() > 64) throw new Error("the opening buy is too large");
+  return quoteAmount;
+}
+
 // buy: the opening buy as a decimal string in the pair's own units ("0.5").
 // checkOnly: build and simulate the launch, then stop before the wallet (the
 // form's check). A launch that would fail throws with `wouldFail` = the reason.
@@ -44,11 +55,7 @@ export async function launchOnPump({ connection, wallet, name, symbol, uri, pair
   if (!global.isHolderRewardEnabled) throw new Error("pump has holder rewards switched off right now; nothing was sent. try again later.");
 
   const decimals = quote ? quote.decimals : 9;
-  const [whole, fraction = ""] = String(buy || "0").trim().split(".");
-  if (!/^\d*$/.test(whole) || !/^\d*$/.test(fraction)) throw new Error("the opening buy must be a number");
-  if (fraction.length > decimals) throw new Error("the opening buy has more decimal places than this pair allows (" + decimals + ")");
-  const quoteAmount = new BN((whole || "0") + fraction.padEnd(decimals, "0"), 10);
-  if (quoteAmount.bitLength() > 64) throw new Error("the opening buy is too large");
+  const quoteAmount = parseQuoteAmount(buy, decimals);
 
   const mint = Keypair.generate();
   const params = {
@@ -63,6 +70,7 @@ export async function launchOnPump({ connection, wallet, name, symbol, uri, pair
     const [feeConfig, quoteControl] = await Promise.all([online.fetchFeeConfig(), quote ? online.fetchQuoteControl() : undefined]);
     const bondingCurve = newBondingCurve(global, quoteMint, quoteControl, params.creatorFeeBps, true, quote && quote.pumpQuote ? quote.pumpQuote.curve : undefined);
     bondingCurve.creator = user;
+    bondingCurve.isMayhemMode = false;
     const amount = getBuyV3TokenAmountFromQuoteAmount({
       global, feeConfig, mintSupply: global.tokenTotalSupply, bondingCurve, amount: quoteAmount, curveBaseTokenBalance: global.tokenTotalSupply,
     });
