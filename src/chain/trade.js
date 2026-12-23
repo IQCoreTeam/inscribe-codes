@@ -40,3 +40,59 @@ export async function simulatedCost(connection, buyer, built) {
   const after = sim && !sim.value.err && sim.value.accounts && sim.value.accounts[0];
   return after ? before - after.lamports : null;
 }
+
+// Flap bonding-curve trade helpers (BSC). Lazy-import flap.js and ethers so
+// Solana NFT pages keep zero EVM overhead.
+export async function quoteFlapTrade({ provider, side = "buy", tokenAddress, amountWei, slippageBps = 200, portalAddress }) {
+  const { quoteBuy, quoteSell, applySlippageBps, readTokenStateV8, PORTAL } = await import("./launch/flap.js");
+  const portal = portalAddress || PORTAL;
+  const inputWei = BigInt(amountWei || 0n);
+  const [outputWei, state] = await Promise.all([
+    inputWei > 0n
+      ? (side === "sell" ? quoteSell(provider, tokenAddress, inputWei, undefined, portal) : quoteBuy(provider, tokenAddress, inputWei, undefined, portal))
+      : Promise.resolve(0n),
+    readTokenStateV8(provider, tokenAddress, portal).catch(() => null),
+  ]);
+  const minOutputWei = applySlippageBps(outputWei, slippageBps);
+  return { side, inputWei, outputWei, minOutputWei, state };
+}
+
+// Execute a live Flap bonding-curve buy (BNB -> token) or sell (token -> BNB).
+// For sells, approves the Portal if current ERC-20 allowance is below amountWei.
+export async function sendFlapTrade({ signer, side = "buy", tokenAddress, amountWei, slippageBps = 200, portalAddress, onStep = () => {} }) {
+  if (!signer) throw new Error("connect your BNB Smart Chain wallet first");
+  const [{ Contract, getAddress }, flap] = await Promise.all([import("ethers"), import("./launch/flap.js")]);
+  const portal = getAddress(portalAddress || flap.PORTAL);
+  const token = getAddress(tokenAddress);
+  const inputWei = BigInt(amountWei || 0n);
+  if (inputWei <= 0n) throw new Error("trade amount must be positive");
+
+  onStep("quoting on Flap Portal");
+  const expectedOut = side === "sell"
+    ? await flap.quoteSell(signer.provider, token, inputWei, undefined, portal)
+    : await flap.quoteBuy(signer.provider, token, inputWei, undefined, portal);
+  const minOut = flap.applySlippageBps(expectedOut, slippageBps);
+
+  if (side === "sell") {
+    const owner = await signer.getAddress();
+    const erc20 = new Contract(token, flap.TOKEN_ABI, signer);
+    const allowance = BigInt(await erc20.allowance(owner, portal));
+    if (allowance < inputWei) {
+      onStep("approve token spend in your wallet");
+      const approveTx = await erc20.approve(portal, inputWei);
+      onStep("confirming token approval");
+      await approveTx.wait();
+    }
+  }
+
+  const txReq = side === "sell"
+    ? flap.buildSellTx({ tokenAddress: token, tokenAmountWei: inputWei, minBnbOutWei: minOut, portalAddress: portal })
+    : flap.buildBuyTx({ tokenAddress: token, bnbAmountWei: inputWei, minTokenOutWei: minOut, portalAddress: portal });
+
+  onStep("approve swap in your wallet");
+  const tx = await signer.sendTransaction(txReq);
+  onStep("confirming on BNB Smart Chain");
+  const receipt = await tx.wait();
+  if (!receipt || receipt.status !== 1) throw new Error("Flap trade reverted: " + (receipt ? receipt.hash : tx.hash));
+  return { txHash: receipt.hash, side, inputWei, quotedOutWei: expectedOut, minOutWei: minOut };
+}

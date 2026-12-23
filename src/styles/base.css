@@ -1,5 +1,5 @@
-/* v5 design language (design/HANDOFF.md). One token set; the Robinhood half
-   switches only the accent via [data-net="hood"]. */
+/* v5 design language (design/HANDOFF.md). One token set; Robinhood and BNB
+   switch only the accent via [data-net]. */
 :root {
   --bg: #060a07;
   --ink: #e9eee8;
@@ -15,6 +15,9 @@
   --bad: #c0392b;
 }
 [data-net="hood"] { --acc: #8dffa0; }
+[data-net="bsc"] { --acc: #f0b90b; }
+[data-net="bsc"] .chip.live { border-color: #ffd24c; color: #ffd24c; }
+[data-net="bsc"] .navlogo { filter: brightness(0) invert(0.78) sepia(1) hue-rotate(5deg) saturate(4); }
 
 @font-face { font-family: "Alagard"; src: url("../../public/fonts/alagard.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Terminal16"; src: url("../../public/fonts/terminal16.ttf") format("truetype"); font-display: swap; }
@@ -57,12 +60,11 @@ img { display: block; }
 .navbtn2 { border: 1px solid var(--mut); color: var(--ink2); padding: 7px 12px; }
 .navbtn2:hover { border-color: var(--acc); color: var(--acc); }
 .navbrand { display: flex; }
-#nav_chain { container: chain-switch / inline-size; flex: 0 1 150px; width: 150px; min-width: 64px; }
+#nav_chain { flex: 0 1 136px; width: 136px; min-width: 72px; }
 #nav_chain:empty { display: none; }
 #nav_chain .navbtn2 { width: 100%; box-sizing: border-box; }
-@container chain-switch (max-width: 130px) {
-  .nav-chain-word { display: none; }
-}
+#nav_chain .navchain { width: 100%; box-sizing: border-box; background-color: var(--bg); color: var(--ink2); border-color: var(--mut); padding: 7px 28px 7px 10px; font: 400 16px/1.2 "Jersey 15", monospace; }
+#nav_chain .navchain:hover, #nav_chain .navchain:focus-visible { border-color: var(--acc); color: var(--acc); }
 .navlogo { height: 18px; filter: brightness(0) invert(0.75) sepia(1) hue-rotate(70deg) saturate(3); }
 .navlbl, #nav_mid { font: 400 16px "Jersey 15", monospace; color: var(--mut); white-space: nowrap; }
 .navstripwrap { flex: 1 1 0; min-width: 0; overflow: hidden; display: flex; justify-content: flex-end; }
@@ -179,6 +181,18 @@ img { display: block; }
 .tk-new { margin-top: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font: 400 16px/1.4 "Jersey 15", monospace; color: var(--ink2); }
 .tk-new > b { border: 1px solid var(--cta); color: var(--cta); font: 400 9px/1.6 "Silkscreen", monospace; padding: 1px 6px; }
 .tk-list-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 12px 14px 10px; border-bottom: 1px solid var(--line); }
+.tk-curve-drawer { margin-top: 12px; border: 1px solid var(--acc); padding: 12px 14px; background: var(--panel); }
+.tk-flap-grid { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
+.tk-flap-bar { height: 10px; border: 1px solid var(--acc); padding: 2px; margin-top: 6px; background: var(--bg); }
+.tk-flap-bar > div { height: 100%; background: var(--acc); }
+.tk-flap-slips { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.tk-flap-tax { margin-top: 10px; border: 1px solid var(--line); padding: 12px; background: var(--panel); display: flex; flex-direction: column; gap: 10px; }
+.tk-split4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 4px; }
+.tk-split4 > div { min-width: 0; }
+@media (max-width: 760px) {
+  .tk-flap-grid { grid-template-columns: 1fr; }
+  .tk-split4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 #tk_cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(172px, 100%), 1fr)); gap: 12px; padding: 14px; }
 #tk_cards > * { min-width: 0; }
 .tk_split { display: grid; grid-template-columns: 340px minmax(0, 1fr); }
@@ -832,6 +846,9 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
     display: flex; align-items: center; justify-content: center; box-sizing: border-box;
     min-width: 44px; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px; white-space: nowrap;
   }
+  #nav_chain { flex: 0 1 auto; width: auto; min-width: 0; max-width: 112px; }
+  #nav_chain .navchain { width: auto; max-width: 100%; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px 20px 4px 6px; background-position: calc(100% - 10px) 50%, calc(100% - 5px) 50%; }
+  #markets > .wh { flex-wrap: wrap; row-gap: 6px; }
   #nav_wallet { margin-left: auto; }
 
   /* home */
@@ -851,6 +868,10 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
   .tk_row > * { min-width: 100%; }
   .tk_backdrop { padding: 12px 6px !important; }
   .tk_info { padding: 12px; }
+  #tk_flapmode, #tk_frecip, #tk_ffallback { flex-direction: column; }
+  #tk_flapmode > *, #tk_frecip > *, #tk_ffallback > * { padding: 11px 14px; }
+  #tk_flapmode > * + *, #tk_frecip > * + *, #tk_ffallback > * + * { border-left: none; border-top: 1px solid var(--line); }
+  #tk_fside > * { padding: 10px 8px; font-size: 14px; }
 
   /* nft desk: one collection card per row, two item cards per row */
   .nf-desk { padding: 10px 8px 12px; gap: 12px; }
