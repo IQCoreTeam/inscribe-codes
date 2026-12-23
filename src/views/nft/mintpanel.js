@@ -10,11 +10,12 @@ import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { tensorItem } from "../../services/markets.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
-import { amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
+import { chainOf, amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
 import { inOrder, describeGates, gateLabel, priceLabel, windowLabel, limitLabel, statusLabel, statusColor } from "./phases.js";
 import { session, addr, connectWallet, ensureBurner } from "./session.js";
+import { feeOf, tokenDue, mint, pendingMint } from "../../chain/nft.js";
 
-const MINT_OVERHEAD = "~0.0135 SOL"; // image + metadata inscription + asset rent, measured on mainnet
+const formatAmount = (raw, decimals) => (raw / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: decimals });
 const BAR_W = 28;
 const bar = (p) => { const n = Math.max(0, Math.min(BAR_W, Math.round((BAR_W * p) / 100))); return "[" + "█".repeat(n) + "░".repeat(BAR_W - n) + "] " + Math.round(p) + "%"; };
 const STAGE_PCT = { funding: 5, pass: 10, deposit: 15, reserve: 20, image: 25, metadata: 80, register: 90, confirming: 95 };
@@ -71,7 +72,12 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
   }
 
   function topHtml() {
-    const c = st.col, u = cur(), sel = picked();
+    const c = st.col, ch = chainOf(c), u = cur(), sel = picked();
+    const priced = sel || (st.phases.length === 1 ? st.phases[0] : null);
+    const price = Number(priced?.priceLamports || 0);
+    const decimals = u?.decimals ?? 9;
+    const unit = u?.symbol ?? ch.unit;
+    const fee = ch.unit === "SOL" ? feeOf(price) : 0;
     return `
       <div class="lab" style="letter-spacing:.2em;opacity:.7">Mint</div>
       <div>
@@ -82,20 +88,24 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
         const me = mine(p), off = p.status === "ended" || p.status === "sold_out" || (!!addr() && !me.ok && !me.unknown), on = sel && sel.id === p.id;
         return `<div class="phrow${can(p) ? " can" : ""}${on ? " sel" : ""}${off && !on ? " dim" : ""}" data-phase="${p.id}"><span class="n">${esc(p.name)}</span><span class="p ${tcls(c)}">${esc(priceLabel(p, u))}</span><span class="l">${esc(limitLabel(p).replace("unlimited", "no limit"))}</span><span class="g">${esc(gateLabel(p))}</span><span class="st" style="color:${statusColor(p)}">${esc(statusLabel(p))}</span><span class="c">${p.minted.toLocaleString("en-US")}${p.maxMints ? " / " + p.maxMints.toLocaleString("en-US") : ""}</span><span class="me" style="color:${me.ok ? "#8dffa0" : me.unknown ? "#737f74" : "#ffb347"}">${esc(me.t)}</span></div>`;
       }).join("")}</div>
-      <div class="phnote">${u && sel ? `<span style="color:var(--ink2)">${usdSlot(sel.priceLamports, c)}</span> · ${esc(u.symbol)}${u.issuer ? " · issued by " + esc(u.issuer) : ""} · ` : ""}+ ${MINT_OVERHEAD} to put your item on chain. Nothing hidden.</div>
+      ${fee ? `<div>
+        <div class="kv"><span>Platform fee (5%)</span><span>${formatAmount(fee, decimals)} ${esc(unit)}</span></div>
+        <div class="kv"><span>Subtotal</span><span>${formatAmount(tokenDue(priced), decimals)} ${esc(unit)}</span></div>
+      </div>` : ""}
+      <div class="phnote">${u && priced ? `${price ? `<span style="color:var(--ink2)">${usdSlot(price, c)}</span> · ` : ""}${esc(u.symbol)}${u.issuer ? " · issued by " + esc(u.issuer) : ""} · ` : ""}${ch.unit === "SOL" ? "Variable SOL covers inscriptions, account rent and network fees. Unused funding is returned after minting." : "Network costs are additional."}</div>
       <details class="nf-details"><summary>details ▸</summary><div>
         ${sel ? `<div class="kv"><span>phase</span><span class="mint">${esc(sel.name)} · ${esc(gateLabel(sel))}</span></div>
         <div class="kv"><span>per wallet</span><span>${sel.perWallet ? sel.perWallet + " per wallet" : "no limit"}</span></div>
         <div class="kv"><span>starts / ends</span><span>${esc(windowLabel(sel))}</span></div>` : ""}
         <div class="kv"><span>order</span><span>${c.sequential ? "sequential" : "random"}</span></div>
-        ${u ? `<div class="kv"><span>pay with</span><span>${esc(u.symbol)} from your wallet, plus 5% platform fee</span></div>` : ""}
+        ${u ? `<div class="kv"><span>pay with</span><span>${esc(u.symbol)} from your wallet${fee ? "" : ", plus 5% platform fee"}</span></div>` : ""}
         ${sel && sel.depositLamports ? `<div class="kv"><span>deposit</span><span>${fmtSol(sel.depositLamports)} at reservation, counts toward the price</span></div>` : ""}
         <div class="kv"><span>you</span><span>${addr() ? "connected · " + esc(shortAddr(addr())) : "not connected"}</span></div>
       </div></details>
       <div id="mp_act"></div>`;
   }
 
-  async function paint() {
+  function paint() {
     if (!el.isConnected) return;
     const c = st.col, u = cur();
     if (st.mint === "done") {
@@ -103,6 +113,8 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
       el.innerHTML = `
         <div style="text-align:center;padding:6px 0 2px"><div data-tty class="nf-minted">Minted.</div><div class="cm" style="margin-top:10px">${esc(r.name || c.name + " #" + r.index)} · owner ${esc(shortAddr(addr()))}</div></div>
         <div>
+          ${r.refundLamports > 0 ? `<div class="kv"><span>unused SOL returned</span><span>${formatAmount(r.refundLamports, 9)} SOL</span></div>`
+            : r.refundLamports === null ? '<div class="cm">We could not confirm the SOL refund.</div>' : ""}
           <div class="kv"><span>image on chain</span><span class="mint">${esc(shortAddr(r.C))}</span></div>
           <div class="kv"><span>details on chain</span><span class="mint">${esc(shortAddr(r.M))}</span></div>
           <div class="kv"><span>link</span><span>gateway.iqlabs.dev/token-meta/${esc(shortAddr(r.M))}</span></div>
@@ -148,7 +160,6 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     // idle (or paused with an error). A mint that cannot happen says so before
     // asking for a wallet. An unfinished mint can always be resumed: its own
     // reservation is what uses up a per-wallet limit.
-    const { pendingMint } = await import("../../chain/nft.js");
     const resume = !!addr() && (pendingMint(c.slug) || (st.error && sel));
     const price = sel ? priceLabel(sel, u) : "";
     act.innerHTML = `
@@ -172,7 +183,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
   // the 5% platform fee, less what the wallet already holds. A completed swap
   // clears the shortfall so the mint button is back.
   async function getToken() {
-    const u = cur(), price = (picked() || st.col).priceLamports, due = price + Math.floor(price * 0.05);
+    const u = cur(), due = tokenDue(picked() || st.col);
     const wallet = session.wallet;
     try {
       const [{ buyerBalance }, { openSwap }] = await Promise.all([
@@ -205,7 +216,6 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     };
     try {
       const burner = await ensureBurner();
-      const { mint } = await import("../../chain/nft.js");
       st.result = await mint({
         connection: rpcConnect(), wallet: session.wallet, burner, slug: st.col.slug, collection: st.col, phaseId: phase ? phase.id : undefined,
         onStage: (s, x) => {
