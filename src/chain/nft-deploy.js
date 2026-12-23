@@ -98,6 +98,22 @@ const recordPhaseNames = async (slug, signature) => {
   if (r.status !== 200) throw new Error((r.json && r.json.error) || "phase names were not recorded (" + r.status + ")");
 };
 
+// A collection launched in sequential order can hand out what is left in the
+// shuffle committed at launch. One way, and no transaction: the creator signs
+// a short-lived message the backend checks against the registry's admin. The
+// lines must match the backend's shuffleMessage byte for byte.
+export async function shuffleRemaining({ wallet, col }) {
+  const health = await call("/health");
+  if (health.status !== 200) throw new Error("could not reach the mint service (" + health.status + ")");
+  const expires = Math.floor(Date.now() / 1000) + 240;
+  const signature = await wallet.signMessage(new TextEncoder().encode([
+    "Inscribe NFT: switch remaining mint reservations to shuffled order",
+    "Network: " + health.json.cluster, "Registry: " + col.registry, "Expires (Unix seconds): " + expires,
+  ].join("\n")));
+  const r = await call("/c/" + col.slug + "/shuffle", { admin: wallet.publicKey.toBase58(), expires, signature: bytesToBase64(signature) });
+  if (r.status !== 200) throw new Error((r.json && r.json.error) || "the order was not changed (" + r.status + ")");
+}
+
 // Manage phases: one change to a live collection. A new wallet list is paid for
 // and inscribed by the burner first (one funding approval), then the creator
 // signs the change itself.

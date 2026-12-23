@@ -50,7 +50,7 @@ export async function render(root, slug) {
         </div>
       </div>
       <div class="nf-itemsbar">
-        <div class="lab" style="opacity:.7">// ITEMS · ${col.sequential ? "sequential" : "random, committed shuffle"}</div>
+        <div class="lab" style="opacity:.7" id="nc_order">// ITEMS · ${col.sequential ? "sequential" : "random, committed shuffle"}</div>
         <div class="nf-tabs lab"><div class="tab on" data-f="all">All</div><div class="tab" data-f="avail">Available</div><div class="tab" data-f="minted">Minted</div></div>
       </div>
       <div class="nf-legend" id="nc_legend"><span style="opacity:.4;margin-left:auto">? = not minted yet</span></div>
@@ -92,11 +92,13 @@ async function openManage(modal, panel) {
   <div class="nf-managebody">
     <div id="nc_phases"><div class="ttyspin cm">Loading phases…</div><div class="phskel"></div><div class="phskel"></div></div>
     <div class="phnote" style="margin-top:12px">Price, time, supply and per-wallet limit can be changed later. Who can mint is fixed when a phase is created. Every add, edit or delete is one signature.</div>
+    <div id="nc_shuffle" style="margin-top:14px"></div>
   </div>
 </div></div>`;
   const overlay = modal.querySelector("#nc_mov"), box = modal.querySelector("#nc_phases");
   overlay.onclick = (e) => { if (e.target === overlay) modal.innerHTML = ""; };
   modal.querySelector("#nc_mx").onclick = () => { modal.innerHTML = ""; };
+  paintOrder(modal.querySelector("#nc_shuffle"), "idle");
   const load = async () => {
     let phases;
     try { phases = (await nft.phases(col.slug)).phases; await describeGates(phases); }
@@ -137,6 +139,35 @@ async function loadItems(root) {
     const l = root.querySelector("#nc_legend");
     if (l) l.innerHTML = '<span style="color:#b07a1a">■ Legendary 2%</span><span style="color:#6a3fb5">■ EPIC 8%</span><span style="color:#1f5fbf">■ RARE 20%</span><span>■ Common</span><span style="opacity:.4;margin-left:auto">? = not minted yet</span>';
   }
+}
+
+// Mint order (Manage phases): a collection launched in sequential order can
+// switch what is left to the random order committed at launch, once.
+function paintOrder(box, state, error) {
+  const col = st.col;
+  if (!col.sequential || col.minted >= col.maxSupply) { box.innerHTML = state === "done" ? '<div class="phok">Remaining items are now handed out in random order ✓</div>' : ""; return; }
+  box.innerHTML = `<div class="phcard">
+    <div class="h"><span class="n">Mint order</span><span class="g">Sequential</span>${state === "idle" ? '<span class="phacts"><span class="phact" id="nc_shask">Shuffle the rest</span></span>' : ""}</div>
+    <div class="b"><span>Items are handed out in number order: #1, #2, #3 …</span></div>
+    ${state === "idle" ? "" : `<div class="phwarn" style="margin-top:10px">This cannot be undone. Every item not yet minted or reserved is handed out in the random order fixed when the collection was launched. Minted items keep their numbers.</div>
+    ${error ? `<div class="phnote" style="color:#ff7a7a;margin-top:8px">${esc(error)}</div>` : ""}
+    ${state === "busy" ? '<div class="ttyspin phbusy" style="margin-top:10px">Sign the message in your wallet…</div>'
+      : '<div class="phed-row" style="margin-top:10px"><div class="btn2" id="nc_shno">Keep sequential</div><div class="btn" id="nc_shyes">Shuffle remaining items</div></div><div class="phnote" style="margin-top:6px">No transaction and no fee: you sign one message.</div>'}`}
+  </div>`;
+  const on = (id, fn) => { const n = box.querySelector(id); if (n) n.onclick = fn; };
+  on("#nc_shask", () => paintOrder(box, "ask"));
+  on("#nc_shno", () => paintOrder(box, "idle"));
+  on("#nc_shyes", async () => {
+    paintOrder(box, "busy");
+    try {
+      const { shuffleRemaining } = await import("../../chain/nft-deploy.js");
+      await shuffleRemaining({ wallet: session.wallet, col });
+      col.sequential = false;
+      const label = document.querySelector("#nc_order");
+      if (label) label.textContent = "// ITEMS · random, committed shuffle";
+      paintOrder(box, "done");
+    } catch (e) { paintOrder(box, "ask", String((e && e.message) || e)); }
+  });
 }
 
 function paintGrid(root) {
