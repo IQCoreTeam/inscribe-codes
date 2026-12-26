@@ -98,20 +98,43 @@ const recordPhaseNames = async (slug, signature) => {
   if (r.status !== 200) throw new Error((r.json && r.json.error) || "phase names were not recorded (" + r.status + ")");
 };
 
-// A collection launched in sequential order can hand out what is left in the
-// shuffle committed at launch. One way, and no transaction: the creator signs
-// a short-lived message the backend checks against the registry's admin. The
-// lines must match the backend's shuffleMessage byte for byte.
-export async function shuffleRemaining({ wallet, col }) {
+// A creator action with no transaction and no fee: the creator signs a
+// short-lived message the backend checks against the registry's on-chain admin.
+// The lines must match the backend's message builders byte for byte.
+async function signedAdmin(wallet, title, registry, extra = []) {
   const health = await call("/health");
   if (health.status !== 200) throw new Error("could not reach the mint service (" + health.status + ")");
   const expires = Math.floor(Date.now() / 1000) + 240;
   const signature = await wallet.signMessage(new TextEncoder().encode([
-    "Inscribe NFT: switch remaining mint reservations to shuffled order",
-    "Network: " + health.json.cluster, "Registry: " + col.registry, "Expires (Unix seconds): " + expires,
+    title, "Network: " + health.json.cluster, "Registry: " + registry, ...extra, "Expires (Unix seconds): " + expires,
   ].join("\n")));
-  const r = await call("/c/" + col.slug + "/shuffle", { admin: wallet.publicKey.toBase58(), expires, signature: bytesToBase64(signature) });
+  return { admin: wallet.publicKey.toBase58(), expires, signature: bytesToBase64(signature) };
+}
+
+// A collection launched in sequential order can hand out what is left in the
+// shuffle committed at launch. One way.
+export async function shuffleRemaining({ wallet, col }) {
+  const body = await signedAdmin(wallet, "Inscribe NFT: switch remaining mint reservations to shuffled order", col.registry);
+  const r = await call("/c/" + col.slug + "/shuffle", body);
   if (r.status !== 200) throw new Error((r.json && r.json.error) || "the order was not changed (" + r.status + ")");
+}
+
+// The per-collection ban list. Reading needs the creator's signature too: the
+// list is never public, a listed wallet only ever sees a generic error. The
+// write signature covers the exact list through its hash.
+export async function fetchBanList({ wallet, col }) {
+  const body = await signedAdmin(wallet, "Inscribe NFT: view the collection ban list", col.registry);
+  const r = await call("/c/" + col.slug + "/banlist/view", body);
+  if (r.status !== 200) throw new Error((r.json && r.json.error) || "could not load the list (" + r.status + ")");
+  return r.json.wallets;
+}
+
+export async function saveBanList({ wallet, col, wallets }) {
+  const hash = await sha256Hex(new TextEncoder().encode(wallets.join("\n")));
+  const body = await signedAdmin(wallet, "Inscribe NFT: replace the collection ban list", col.registry, ["Wallets (sha256): " + hash]);
+  const r = await call("/c/" + col.slug + "/banlist", { ...body, wallets });
+  if (r.status !== 200) throw new Error((r.json && r.json.error) || "the list was not saved (" + r.status + ")");
+  return r.json.wallets;
 }
 
 // Manage phases: one change to a live collection. A new wallet list is paid for
@@ -180,6 +203,7 @@ async function stageCollectionFiles(spec, items, who, stage) {
     slug, creator: who, name: spec.name, symbol: spec.symbol,
     description: spec.description || "", price: spec.price || 0,
     royaltyBps: spec.royaltyBps || 0, sequential: !!spec.sequential, currency: spec.currency || "SOL",
+    banned: spec.banned || [],
   });
   if (begin.status === 409) throw new Error('the handle "' + slug + '" is taken; pick another');
   if (begin.status !== 200) throw new Error((begin.json && begin.json.error) || "stage failed (" + begin.status + ")");

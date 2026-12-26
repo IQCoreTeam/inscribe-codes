@@ -10,6 +10,7 @@ import { call, currencies } from "../../services/nft-backend.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
 import { deploy, pendingFinalizations, hasCustomPhases } from "../../chain/nft-deploy.js";
 import { mountPhases, newPhase, inOrder, gateLabel, priceLabel, windowLabel } from "./phases.js";
+import { parseWalletList } from "../../chain/merkle.js";
 import { fileToBitmap, bitmapToImageData, compositeImageData, compositeDataUrl } from "../../ui/image.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
 
@@ -21,6 +22,8 @@ const st = {
   handItems: [], selItem: 0,
   folderItems: null, folderReport: null, folderImport: 0, preserveOriginalWebp: false,
   royaltyPct: "5", sequential: false,
+  // Wallets barred from minting (optional, editable later from Manage).
+  banText: "",
   // Sale phases (views/nft/phases.js). A new collection starts with one Public phase.
   phases: [newPhase()],
   // Stock tokens offered to this visitor, each with its issuer (empty = SOL
@@ -32,7 +35,7 @@ const st = {
 export function open(root) {
   st.folderImport++; st.preserveOriginalWebp = false;
   st.step = 0; st.resumeSlug = null; st.error = null; st.result = null; st.deploying = false; st.generated = null; st.confirm = false;
-  st.currency = null; st.phases = [newPhase()];
+  st.currency = null; st.phases = [newPhase()]; st.banText = "";
   currencies().then((list) => { st.stocks = list; if (st.step === 4) paint(root); });
   paint(root);
 }
@@ -341,6 +344,10 @@ function settingsHtml() {
       <div class="nf-opt"><div class="fl">Reveal</div><div class="cm">Instant. Each item is revealed the moment it is minted; delayed reveal is not offered here.</div></div>
     </div>
     <div id="ns_phases" style="margin-top:14px"></div>
+    <div style="margin-top:14px"><div class="fl">Blacklist (optional)</div>
+      <textarea class="inp" id="ns_banlist" rows="3" style="width:100%" placeholder="one wallet per line">${esc(st.banText)}</textarea>
+      <div class="cm" style="margin-top:4px">Wallets that cannot mint from this collection. They are shown a generic error, never the list. Editable later from the collection page (Manage).</div>
+    </div>
     <div class="cm" style="margin-top:10px">Platform fee is 5% of the price, paid by the minter on top. Minters also pay their own inscription (~0.0135 SOL). Nothing up front from you except the deploy fee.</div>
     ${st.currency ? `<div class="cm" style="margin-top:6px">Every phase is priced in ${esc(st.currency.symbol)}. Minted, listed and sold in ${esc(st.currency.symbol)} only · fixed at deploy. Minters need ${esc(st.currency.symbol)} (${esc(st.currency.issuer)}) in their wallet; the price goes straight to your wallet's ${esc(st.currency.symbol)} account.</div>` : ""}
     ${err()}
@@ -544,6 +551,7 @@ function wire(root, modal) {
   on("#ns_token", (el) => { el.onchange = () => setCurrency(st.stocks.find((c) => c.mint === el.value)); });
   on("#ns_phases", (el) => mountPhases(el, { phases: st.phases, cur: st.currency, head: "Sale phases · who can mint, when, at what price" }));
   on("#ns_royalty", (el) => { el.oninput = () => { st.royaltyPct = el.value; }; });
+  on("#ns_banlist", (el) => { el.oninput = () => { st.banText = el.value; }; });
   all(".ns_assign", (el) => { el.onclick = () => { st.sequential = el.dataset.s === "1"; paint(root); }; });
 
   // step 5
@@ -678,6 +686,12 @@ async function runDeploy(root) {
   if (!addr()) { try { await connectWallet(); } catch (e) { st.error = e.message; } return paint(root); }
   const its = st.resumeSlug ? null : items();
   if (!st.resumeSlug && !its?.length) { st.error = "no items"; st.step = 2; return paint(root); }
+  const ban = parseWalletList(st.banText || "");
+  if (!st.resumeSlug && ban.invalid.length) {
+    st.error = "Blacklist: not a wallet: " + ban.invalid.slice(0, 3).join(", ") + (ban.invalid.length > 3 ? " and " + (ban.invalid.length - 3) + " more" : "");
+    st.step = 4;
+    return paint(root);
+  }
   st.deploying = true; st.error = null; st.pct = 1; st.phase = "starting"; st.log = [];
   paint(root);
   const live = (s, x) => {
@@ -704,6 +718,7 @@ async function runDeploy(root) {
       currency: st.currency ? st.currency.mint : "SOL",
       royaltyBps: Math.round(parseFloat(st.royaltyPct || "0") * 100) || 0,
       sequential: st.sequential,
+      banned: ban.wallets,
       preserveOriginalWebp: st.producer === "folder" && st.preserveOriginalWebp,
       logo: st.logoBitmap ? () => bitmapToImageData(st.logoBitmap) : null,
       banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024, { pad: false }) : null,

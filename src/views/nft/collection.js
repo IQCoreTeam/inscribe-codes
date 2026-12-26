@@ -93,12 +93,14 @@ async function openManage(modal, panel) {
     <div id="nc_phases"><div class="ttyspin cm">Loading phases…</div><div class="phskel"></div><div class="phskel"></div></div>
     <div class="phnote" style="margin-top:12px">Price, time, supply and per-wallet limit can be changed later. Who can mint is fixed when a phase is created. Every add, edit or delete is one signature.</div>
     <div id="nc_shuffle" style="margin-top:14px"></div>
+    <div id="nc_banlist" style="margin-top:14px"></div>
   </div>
 </div></div>`;
   const overlay = modal.querySelector("#nc_mov"), box = modal.querySelector("#nc_phases");
   overlay.onclick = (e) => { if (e.target === overlay) modal.innerHTML = ""; };
   modal.querySelector("#nc_mx").onclick = () => { modal.innerHTML = ""; };
   paintOrder(modal.querySelector("#nc_shuffle"), "idle");
+  paintBan(modal.querySelector("#nc_banlist"), { state: "idle" });
   const load = async () => {
     let phases;
     try { phases = (await nft.phases(col.slug)).phases; await describeGates(phases); }
@@ -167,6 +169,48 @@ function paintOrder(box, state, error) {
       if (label) label.textContent = "// ITEMS · random, committed shuffle";
       paintOrder(box, "done");
     } catch (e) { paintOrder(box, "ask", String((e && e.message) || e)); }
+  });
+}
+
+// Blacklist (Manage): wallets the creator bars from minting. The list lives on
+// the mint service and is read and replaced with one signed message each; a
+// listed wallet is only ever shown a generic error, never the list.
+function paintBan(box, s) {
+  const col = st.col;
+  const paint = (next) => paintBan(box, next);
+  const canEdit = s.state === "idle" || s.state === "done";
+  box.innerHTML = `<div class="phcard">
+    <div class="h"><span class="n">Blacklist</span><span class="g">${s.wallets ? s.wallets.length + (s.wallets.length === 1 ? " wallet" : " wallets") : "creator only"}</span>${canEdit ? '<span class="phacts"><span class="phact" id="nc_bopen">Edit list</span></span>' : ""}</div>
+    <div class="b"><span>Wallets on the list cannot mint from this collection. They are shown a generic error, never the list.</span></div>
+    ${s.error ? `<div class="phnote" style="color:#ff7a7a;margin-top:8px">${esc(s.error)}</div>` : ""}
+    ${s.state === "loading" || s.state === "saving" ? '<div class="ttyspin phbusy" style="margin-top:10px">Sign the message in your wallet…</div>' : ""}
+    ${s.state === "edit" ? `
+      <textarea class="inp" id="nc_btext" rows="6" style="margin-top:10px;width:100%" placeholder="one wallet per line">${esc(s.text)}</textarea>
+      <div class="phed-row" style="margin-top:10px"><div class="btn2" id="nc_bno">Cancel</div><div class="btn" id="nc_bsave">Save list</div></div>
+      <div class="phnote" style="margin-top:6px">One wallet per line. Saving replaces the whole list; an empty list unbans everyone. No transaction and no fee: you sign one message.</div>` : ""}
+    ${s.state === "done" ? '<div class="phok" style="margin-top:10px">Blacklist saved ✓</div>' : ""}
+  </div>`;
+  const on = (id, fn) => { const n = box.querySelector(id); if (n) n.onclick = fn; };
+  on("#nc_bopen", async () => {
+    paint({ state: "loading" });
+    try {
+      const { fetchBanList } = await import("../../chain/nft-deploy.js");
+      const wallets = await fetchBanList({ wallet: session.wallet, col });
+      paint({ state: "edit", wallets, text: wallets.join("\n") });
+    } catch (e) { paint({ state: "idle", error: String((e && e.message) || e) }); }
+  });
+  on("#nc_bno", () => paint({ state: "idle", wallets: s.wallets }));
+  on("#nc_bsave", async () => {
+    const text = box.querySelector("#nc_btext").value;
+    const { parseWalletList } = await import("../../chain/merkle.js");
+    const { wallets, invalid } = parseWalletList(text);
+    if (invalid.length) return paint({ state: "edit", wallets: s.wallets, text, error: "Not a wallet: " + invalid.slice(0, 3).join(", ") + (invalid.length > 3 ? " and " + (invalid.length - 3) + " more" : "") });
+    paint({ state: "saving" });
+    try {
+      const { saveBanList } = await import("../../chain/nft-deploy.js");
+      const saved = await saveBanList({ wallet: session.wallet, col, wallets });
+      paint({ state: "done", wallets: saved });
+    } catch (e) { paint({ state: "edit", wallets: s.wallets, text, error: String((e && e.message) || e) }); }
   });
 }
 
