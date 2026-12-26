@@ -1,5 +1,5 @@
 // Price rows for launched coins, any chain both sources name the same way
-// ("solana", "robinhood"). DexScreener lists DEX pools only, so a coin still
+// ("solana", "robinhood", "bsc"). DexScreener lists DEX pools only, so a coin still
 // on its bonding curve is absent there; GeckoTerminal indexes the curve itself
 // as a pool, so it fills the gap and a coin charts from launch.
 // Row: { mint, priceUsd, mcap, chg24, vol24, icon, embed, url, siteLabel, via }.
@@ -87,8 +87,11 @@ export async function marketRows(chain, mints) {
 }
 
 export const tradeUrl = (chain, mint) =>
-  chain === "robinhood" ? "https://www.ponsfamily.com/launchpad/" + mint : "https://pump.fun/coin/" + mint;
-export const tradeLabel = (chain) => (chain === "robinhood" ? "TRADE ON PONS" : "TRADE ON PUMP.FUN");
+  chain === "robinhood" ? "https://www.ponsfamily.com/launchpad/" + mint
+  : chain === "bsc" ? "https://flap.sh/bnb/" + mint
+  : "https://pump.fun/coin/" + mint;
+export const tradeLabel = (chain) =>
+  chain === "robinhood" ? "TRADE ON PONS" : chain === "bsc" ? "TRADE ON FLAP.SH" : "TRADE ON PUMP.FUN";
 
 // USD per whole unit of a Solana mint (native SOL by default), from Jupiter's
 // keyless price API. One request per mint per page; null when it has no price.

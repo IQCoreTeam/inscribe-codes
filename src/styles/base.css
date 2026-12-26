@@ -1,5 +1,5 @@
-/* v5 design language (design/HANDOFF.md). One token set; the Robinhood half
-   switches only the accent via [data-net="hood"]. */
+/* v5 design language (design/HANDOFF.md). One token set; the other chains
+   switch only the accent via [data-net]. */
 :root {
   --bg: #060a07;
   --ink: #e9eee8;
@@ -15,6 +15,7 @@
   --bad: #c0392b;
 }
 [data-net="hood"] { --acc: #8dffa0; }
+[data-net="bsc"] { --acc: #f0b90b; }
 
 @font-face { font-family: "Alagard"; src: url("../../public/fonts/alagard.ttf") format("truetype"); font-display: swap; }
 @font-face { font-family: "Terminal16"; src: url("../../public/fonts/terminal16.ttf") format("truetype"); font-display: swap; }
@@ -57,10 +58,11 @@ img { display: block; }
 .navbtn2 { border: 1px solid var(--mut); color: var(--ink2); padding: 7px 12px; }
 .navbtn2:hover { border-color: var(--acc); color: var(--acc); }
 .navbrand { display: flex; }
-#nav_chain { container: chain-switch / inline-size; flex: 0 1 150px; width: 150px; min-width: 64px; }
+/* The token board paints one switch button per other chain (two today). */
+#nav_chain { container: chain-switch / inline-size; gap: 6px; flex: 0 1 306px; width: 306px; min-width: 128px; }
 #nav_chain:empty { display: none; }
-#nav_chain .navbtn2 { width: 100%; box-sizing: border-box; }
-@container chain-switch (max-width: 130px) {
+#nav_chain .navbtn2 { flex: 1 1 0; min-width: 0; box-sizing: border-box; text-align: center; overflow: hidden; }
+@container chain-switch (max-width: 264px) {
   .nav-chain-word { display: none; }
 }
 .navlogo { height: 18px; filter: brightness(0) invert(0.75) sepia(1) hue-rotate(70deg) saturate(3); }

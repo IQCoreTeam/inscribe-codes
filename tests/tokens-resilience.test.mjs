@@ -135,7 +135,7 @@ test("readEvmTokens keeps earlier pages on later failures and guards cursor loop
     return new Response("upstream timeout", { status: 504 });
   };
   try {
-    const rows = await readEvmTokens();
+    const rows = await readEvmTokens("robinhood");
     assert.equal(calls, 2);
     assert.deepEqual(rows.map((r) => r.mint), ["0xAAA"]);
   } finally {
@@ -152,7 +152,7 @@ test("readEvmTokens keeps earlier pages on later failures and guards cursor loop
     });
   };
   try {
-    const rows = await readEvmTokens(10);
+    const rows = await readEvmTokens("bsc", 10);
     assert.equal(calls, 2);
     assert.equal(rows.length, 2);
   } finally {

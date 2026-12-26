@@ -1,9 +1,9 @@
-// Token side (Board v5): markets.exe + the launch-a-token flow, Solana and
-// Robinhood in one page (same structure, different accent + launch venue).
+// Token side (Board v5): markets.exe + the launch-a-token flow, Solana,
+// Robinhood and BNB in one page (same structure, different accent + venue).
 // Launch = (1) stage content: text / ascii / image / file, or pick an
 // inscription you already own; (2) inscribe it; (3) name it and launch
-// (pump.fun on Solana, Pons on Robinhood). A kind=token feed row lists the
-// coin in Markets here and on the iqlabs.dev board.
+// (pump.fun on Solana, Pons on Robinhood, Flap on BNB). A tokens-table row
+// lists the coin in Markets here and on the iqlabs.dev board.
 import { typeLabels } from "../../ui/tty.js";
 import { skeleton } from "../../ui/skeleton.js";
 import { esc, fmtUsd, fmtPct, fmtWhen, shortAddr } from "../../ui/fmt.js";
@@ -24,10 +24,18 @@ const hasMarketPrice = (row) => Number.isFinite(Number(row.priceUsd)) && Number(
 const CAP_KB = 256; // encoded row cap for the in-browser path; bigger goes via the SDK
 const SDK_DOCS = "https://iqlabs.mintlify.app/docs-typescript";
 
-// The only place the two chains differ.
+// The only place the chains differ. `market` doubles as the EVM network id
+// (what evm.js and the gateway's ?network= call the chain); `view` is the
+// public link back to a source inscription.
 const CHAINS = {
-  solana: { label: "SOLANA", market: "solana", venue: "pump.fun", base: "SOL" },
-  hood: { label: "ROBINHOOD", market: "robinhood", venue: "Pons", base: "ETH" },
+  solana: { label: "SOLANA", nav: "Solana", market: "solana", venue: "pump.fun", base: "SOL",
+    view: (sig) => "https://iqlabs.dev/?menu=codein&post=" + sig },
+  hood: { label: "ROBINHOOD", nav: "Robinhood", market: "robinhood", venue: "Pons", base: "ETH",
+    view: (sig) => "https://iqlabs.dev/?menu=hoodin&post=" + sig },
+  // No iqlabs.dev board exists for BNB yet; the gateway's render route shows
+  // the inscription itself.
+  bnb: { label: "BNB", nav: "BNB", market: "bsc", venue: "Flap", base: "BNB",
+    view: (sig) => "https://gateway.iqlabs.dev/render/" + sig + "?network=bsc" },
 };
 const IQ_FEE_SOL = 0.069, NETWORK_SOL = 0.003; // the launch fee, and what the coin's own accounts cost
 
@@ -35,6 +43,7 @@ const st = {
   chain: "solana",
   sol: { wallet: null, burner: null, mine: null },
   hood: { address: null, mine: null },
+  bnb: { address: null, mine: null },
   open: false, tab: "text", phase: "menu",
   text: "", staged: null, picked: null,
   staging: null, // the file being read and compressed right now: { tab, name }
@@ -97,7 +106,7 @@ ${nav("token")}
   const params = new URLSearchParams(location.search);
   // ?video=<sig> (MAKE IT A TOKEN on a SolTube video) is a Solana launch.
   const video = params.get("video");
-  const want = video ? "solana" : { hood: "hood", robinhood: "hood", solana: "solana" }[params.get("chain")];
+  const want = video ? "solana" : { hood: "hood", robinhood: "hood", solana: "solana", bnb: "bnb", bsc: "bnb" }[params.get("chain")];
   if (want && want !== st.chain) {
     st.chain = want;
     st.open = false; st.picked = null; st.staged = null;
@@ -193,14 +202,13 @@ function paintPairUi(root) {
 }
 
 function paintChainNav(root) {
-  if (st.chain === "hood") document.body.setAttribute("data-net", "hood");
-  else document.body.removeAttribute("data-net");
+  if (st.chain === "solana") document.body.removeAttribute("data-net");
+  else document.body.setAttribute("data-net", st.chain === "hood" ? "hood" : "bsc");
   const slot = root.querySelector("#nav_chain");
   if (!slot) return;
-  const other = st.chain === "solana" ? "hood" : "solana";
-  const label = other === "hood" ? "Robinhood" : "Solana";
-  slot.innerHTML = `<button class="navbtn2" id="tk_chain" aria-label="Switch to ${label}">${label}<span class="nav-chain-word">&nbsp;chain</span>&nbsp;&rarr;</button>`;
-  slot.querySelector("#tk_chain").onclick = () => switchChain(root, other);
+  slot.innerHTML = Object.keys(CHAINS).filter((c) => c !== st.chain).map((c) =>
+    `<button class="navbtn2" data-chain="${c}" aria-label="Switch to ${CHAINS[c].nav}">${CHAINS[c].nav}<span class="nav-chain-word">&nbsp;chain</span>&nbsp;&rarr;</button>`).join("");
+  for (const b of slot.querySelectorAll("[data-chain]")) b.onclick = () => switchChain(root, b.dataset.chain);
 }
 
 function switchChain(root, chain) {
@@ -208,38 +216,56 @@ function switchChain(root, chain) {
   st.chain = chain;
   st.open = false; st.picked = null; st.staged = null;
   if (st.tab === "video") st.tab = "text";
-  st.sol.mine = null; st.hood.mine = null;
+  st.sol.mine = null; st.hood.mine = null; st.bnb.mine = null;
   st.coins = []; st.priced = {}; st.pair = ""; st.filter = "all";
   paintChainNav(root);
   paintPairUi(root);
   paintWalletPill(root);
+  silentEvmConnect(root);
   root.querySelector("#tk_modal").innerHTML = "";
   root.querySelector("#tk_cards").innerHTML = skeleton(6, "tk");
   loadCoins(root).catch(() => {});
 }
 
 // ── wallets (per chain) ─────────────────────────────────────────────────────
+// One EVM wallet connection is live at a time (evm.js), so an address on one
+// EVM chain clears the other's.
+const setEvmAddress = (addr) => { st.hood.address = null; st.bnb.address = null; if (st.chain !== "solana") st[st.chain].address = addr; };
+
+// Reconnect the wallet already approved for the current EVM chain, without a
+// popup; also warms the evm.js module for the sync fee estimate.
+let evm = null;
+function silentEvmConnect(root) {
+  if (st.chain === "solana") return;
+  const chain = st.chain;
+  import("../../chain/evm.js").then((m) => {
+    evm = m;
+    return m.connectEvm({ network: CHAINS[chain].market, silent: true })
+      .then((a) => { if (a && st.chain === chain) { setEvmAddress(a); paintWalletPill(root); } });
+  }).catch(() => {});
+}
+
 async function wireWallet(root) {
   const sol = await import("../../chain/wallets.js");
   st.connectWallet = async () => {
-    const { connectSolana, connectHood } = await import("../../ui/wallet-picker.js");
+    const { connectSolana, connectEvmChain } = await import("../../ui/wallet-picker.js");
     if (st.chain === "solana") st.sol.wallet = await connectSolana();
-    else st.hood.address = await connectHood();
+    else setEvmAddress(await connectEvmChain(ch().market));
     paintWalletPill(root); paintModal(root);
   };
   st.disconnectWallet = async () => {
     if (st.chain === "solana") { await sol.disconnect(); st.sol.wallet = null; st.sol.burner = null; st.sol.mine = null; }
-    else { const { disconnectEvm } = await import("../../chain/evm.js"); disconnectEvm(); st.hood.address = null; st.hood.mine = null; }
+    else { (await import("../../chain/evm.js")).disconnectEvm(); setEvmAddress(null); st.hood.mine = null; st.bnb.mine = null; }
     paintWalletPill(root); paintModal(root);
   };
   // The wallet may have been disconnected on another page since this one last showed.
   if (st.sol.wallet !== sol.current()) { st.sol.wallet = sol.current(); st.sol.burner = null; st.sol.mine = null; }
   paintWalletPill(root);
   sol.restore().then((w) => { if (w) { st.sol.wallet = w; paintWalletPill(root); paintModal(root); } });
-  import("../../chain/evm.js").then(({ connectEvm }) => connectEvm({ silent: true }).then((a) => { if (a) { st.hood.address = a; paintWalletPill(root); } }).catch(() => {}));
+  silentEvmConnect(root);
 }
 
-const walletAddr = () => (st.chain === "solana" ? (st.sol.wallet ? st.sol.wallet.publicKey.toBase58() : null) : st.hood.address);
+const walletAddr = () => (st.chain === "solana" ? (st.sol.wallet ? st.sol.wallet.publicKey.toBase58() : null) : st[st.chain].address);
 
 const paintWalletPill = (root) => paintNavWallet(root.querySelector("#nav_wallet"), walletAddr(), st.connectWallet, st.disconnectWallet);
 
@@ -264,8 +290,9 @@ async function loadCoins(root) {
       for (const c of coins) if (c.src) { c.img = imgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), renderUrl(c.src)]; }
     } else {
       const { readEvmTokens, evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
-      coins = await readEvmTokens();
-      for (const c of coins) if (c.src) { c.img = evmImgUrl(c.src); c.imgAlt = [lockedCardUrl(c.src), evmRenderUrl(c.src)]; }
+      const network = CHAINS[chain].market;
+      coins = await readEvmTokens(network);
+      for (const c of coins) if (c.src) { c.img = evmImgUrl(network, c.src); c.imgAlt = [lockedCardUrl(c.src), evmRenderUrl(network, c.src)]; }
     }
   } catch {
     if (!current()) return;
@@ -381,10 +408,11 @@ function infoHtml(c, p, chain, info) {
   const linkRows = links.map(([label, v]) => isUrl(v)
     ? `<a class="tk_link" href="${esc(v)}" target="_blank" rel="noopener" title="${esc(v)}"><span class="lab">${label}</span><span>${esc(shown(v))} ↗</span></a>`
     : `<div class="tk_kv" title="${esc(v)}"><span class="lab">${label}</span><span>${esc(v)}</span></div>`).join("");
-  // On-chain record: the mint, then every attribute the metadata carries.
-  const viewer = (sig) => "https://iqlabs.dev/?menu=" + (chain.market === "solana" ? "codein" : "hoodin") + "&post=" + sig;
+  // On-chain record: the mint, then every attribute the metadata carries. An
+  // attribute may carry its own href (BNB's gateway links); the defaults here
+  // are the Solana ones.
   const u = pairOf(c);
-  const kvRows = [...(u || !c.pair ? [["pair", "$" + (c.symbol || "?") + " / " + (u ? u.symbol : chain.base), null]] : []), ...(u ? [["quote", u.symbol + (u.issuer ? " (" + u.issuer + ")" : ""), null]] : []), ["mint", c.mint, null], ...info.attributes.map(([k, v]) => [k, v, k === "inscription tx" ? viewer(v) : k === "metadata inscription" ? metaUrl(v) : null])]
+  const kvRows = [...(u || !c.pair ? [["pair", "$" + (c.symbol || "?") + " / " + (u ? u.symbol : chain.base), null]] : []), ...(u ? [["quote", u.symbol + (u.issuer ? " (" + u.issuer + ")" : ""), null]] : []), ["mint", c.mint, null], ...info.attributes.map(([k, v, href]) => [k, v, href || (k === "inscription tx" ? chain.view(v) : k === "metadata inscription" ? metaUrl(v) : null)])]
     .filter(([, v]) => v != null && v !== "")
     .map(([k, v, href]) => href
       ? `<a class="tk_link" href="${esc(href)}" target="_blank" rel="noopener" title="${esc(v)}"><span class="lab">${esc(k)}</span><span>${esc(v)} ↗</span></a>`
@@ -400,7 +428,7 @@ async function loadInfo(modal, c, p, chain) {
   let info = st.info[c.mint];
   if (!info) {
     try {
-      info = chain.market === "solana" ? await solanaInfo(c) : await hoodInfo(c);
+      info = chain.market === "solana" ? await solanaInfo(c) : chain.market === "bsc" ? await bnbInfo(c) : await hoodInfo(c);
       st.info[c.mint] = info;
     } catch (e) {
       console.warn("[chart] token info failed:", e.message);
@@ -411,19 +439,32 @@ async function loadInfo(modal, c, p, chain) {
   if (aside && aside.dataset.mint === c.mint) aside.innerHTML = infoHtml(c, p, chain, info);
 }
 
-// Solana: the launch inscribed a Metaplex-style JSON (c.meta) the coin's uri points at.
-async function solanaInfo(c) {
-  const m = c.meta ? await readTokenMeta(c.meta) : null;
+// The coin's inscribed Metaplex-style JSON (c.meta), mapped to the info pane.
+function metaInfo(c, m, metaHref) {
   if (!m) return { description: "", attributes: [["inscription tx", c.src]] };
   const attributes = (m.attributes || []).map((a) => [a.trait_type, a.value]);
-  if (c.meta) attributes.push(["metadata inscription", c.meta]);
+  if (c.meta) attributes.push(["metadata inscription", c.meta, metaHref]);
   return { description: m.description || "", website: m.website, twitter: m.twitter, external: m.external_url, attributes };
+}
+
+// Solana: the launch inscribed the JSON the coin's uri points at.
+async function solanaInfo(c) {
+  return metaInfo(c, c.meta ? await readTokenMeta(c.meta) : null);
+}
+
+// BNB: the same JSON, inscribed on IQ BSC; the gateway's /data route serves it
+// (/token-meta does not walk EVM chains).
+async function bnbInfo(c) {
+  const { evmDataUrl } = await import("../../chain/evm.js");
+  const url = c.meta ? evmDataUrl("bsc", c.meta) : null;
+  const m = url ? await fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  return metaInfo(c, m, url);
 }
 
 // Robinhood: the Pons token holds its description + socials itself.
 async function hoodInfo(c) {
   const [{ readProvider }, { readPonsToken }] = await Promise.all([import("../../chain/evm.js"), import("../../chain/launch/pons.js")]);
-  const t = await readPonsToken(readProvider(), c.mint);
+  const t = await readPonsToken(readProvider("robinhood"), c.mint);
   return { ...t, attributes: [["inscription tx", c.src]] };
 }
 
@@ -509,7 +550,7 @@ function detailsHtml() {
           ["__total", (e.total / 1e9).toFixed(4) + " SOL"]];
       })()
     : [["size", kb], ["wallet signatures", "3 (the burner uploads the batches)"],
-       ["__total", (bytes <= 700 ? 0.00024 : 0.00072).toFixed(5) + " ETH + gas"]];
+       ["__total", evm ? evm.estimateEvmCost(ch().market, bytes).totalLabel : "..."]];
   const body = rows.map(([k, v]) => k === "__total"
     ? `<div class="kv" style="padding:10px 12px 8px;border-top:1px solid var(--line)"><span style="color:var(--ink)">you pay</span><span style="color:var(--acc)">${v}</span></div>`
     : `<div class="kv" style="padding:6px 12px"><span>${k}</span><span style="color:var(--ink2)">${v}</span></div>`).join("");
@@ -623,6 +664,9 @@ function feesHtml() {
   const rows = st.chain === "solana"
     ? [["IQ launch fee", IQ_FEE_SOL + " SOL"], ["opening buy", (buy || 0) + " " + esc(unit) + usd],
        ["total", u ? "~" + (IQ_FEE_SOL + NETWORK_SOL).toFixed(3) + " SOL + " + buy + " " + esc(unit) : "~" + (IQ_FEE_SOL + NETWORK_SOL + buy).toFixed(3) + " SOL"]]
+    : st.chain === "bnb"
+    ? [["Flap launch fee", "free"], ["metadata + registry writes", "0.001 to 0.002 BNB"], ["opening buy", (buy || 0) + " BNB"],
+       ["total", "~" + (0.002 + buy).toFixed(3) + " BNB + gas"]]
     : [["pons launch fee", "0.0005 ETH"], ["total", "~0.0015 ETH + gas"]];
   return rows.map(([k, v], i) => `<div class="kv" style="padding:6px 12px"><span${i === rows.length - 1 ? ' style="color:var(--ink)"' : ""}>${k}</span><span style="color:var(--acc)">${v}</span></div>`).join("");
 }
@@ -654,13 +698,15 @@ function formHtml() {
       <div class="sm" id="tk_pairnote" style="margin-top:6px;line-height:1.6">${pairNote()}</div>
     </div>
     <div class="tk_row" style="display:flex;gap:10px;margin-top:12px">
-      ${sol ? `<div style="flex:0 0 250px"><div class="sm">Opening buy (${esc(u ? u.symbol : "SOL")})</div><input id="tk_buy" inputmode="decimal" value="${esc(st.buy)}" placeholder="0" style="${field}"></div>` : ""}
+      ${sol || st.chain === "bnb" ? `<div style="flex:0 0 250px"><div class="sm">Opening buy (${esc(sol && u ? u.symbol : ch().base)})</div><input id="tk_buy" inputmode="decimal" value="${esc(st.buy)}" placeholder="0" style="${field}"></div>` : ""}
       <div style="flex:1"><div class="sm">X link (optional)</div><input id="tk_x" value="${esc(st.xlink)}" placeholder="https://x.com/..." style="${field}"></div>
     </div>
     ${u && !st.short ? `<div class="sm" style="margin-top:8px"><span class="lnk tk_get" style="color:var(--cta);text-decoration:underline;text-underline-offset:4px">Need ${esc(u.symbol)}? Get it with SOL &rarr;</span></div>` : ""}
     ${u && st.short ? `<div class="tk-note"><div style="flex:1;min-width:0"><div style="color:var(--cta)">Not enough ${esc(u.symbol)}.</div><div class="sm" style="font-size:13px">You need ${st.short.need} ${esc(u.symbol)}, you have ${st.short.have} ${esc(u.symbol)}.</div></div><div class="btn tk_get" style="font-size:16px;padding:8px 14px">Get ${esc(u.symbol)} with SOL</div></div>` : ""}
     <div style="margin-top:12px;border:1px solid var(--line)" class="sm" id="tk_fees">${feesHtml()}</div>
-    <div class="sm" style="margin-top:8px">${sol ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the launch fee is not charged." : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
+    <div class="sm" style="margin-top:8px">${sol ? "Fees stream to token holders (holder-rewards coin). If the launch does not go through, the launch fee is not charged."
+      : st.chain === "bnb" ? "Trading fees stream to token holders (Flap dividend coin). The launch is checked before your wallet opens; one that would fail charges nothing."
+      : "Launched on Pons; the coin page links back to your on-chain original. If the launch does not go through, nothing is charged."}</div>
     ${u ? `<div class="sm" style="margin-top:8px;border-top:1px dotted var(--line);padding-top:8px;line-height:1.6"><div>Not issued or custodied by inscribe.codes.</div><div>Eligibility follows the issuer's terms.</div></div>` : ""}
     ${st.wouldFail ? `<div class="tk-note bad"><div style="color:var(--bad)">This launch would fail.</div><div style="color:var(--ink2);margin-top:2px">${esc(st.wouldFail)}</div><div class="sm" style="font-size:13px;margin-top:4px">Checked before your wallet opened. Nothing was signed or charged.</div></div>` : ""}
     ${st.error ? `<div class="sm" style="margin-top:10px;color:var(--bad)">${esc(st.error)}</div>` : ""}
@@ -917,12 +963,12 @@ async function loadMine(root) {
   const modal = root.querySelector("#tk_modal");
   const el = modal && modal.querySelector("#tk_minelist");
   if (!el) return;
-  const side = st.chain === "solana" ? st.sol : st.hood;
+  const side = st.chain === "solana" ? st.sol : st[st.chain];
   if (!side.mine) {
     try {
       // launch-registry rows are not inscriptions
       const rows = st.chain === "solana" ? (await readMine(walletAddr(), 30)).rows
-        : (await (await import("../../chain/evm.js")).readEvmMine(walletAddr(), 30)).rows;
+        : (await (await import("../../chain/evm.js")).readEvmMine(ch().market, walletAddr(), 30)).rows;
       side.mine = rows.filter((r) => r.kind !== "token");
     } catch (e) { el.textContent = "could not load your inscriptions: " + e.message; return; }
   }
@@ -1009,15 +1055,16 @@ async function startInscribe(root) {
     } else {
       [kind, body] = staged();
       const { inscribeEvm, notifyEvm } = await import("../../chain/evm.js");
+      const network = ch().market;
       ({ sig } = await inscribeEvm({
-        kind, body, who,
+        network, kind, body, who,
         onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
         onStatus: (label) => liveProgress(root, st.progress, label),
       }));
-      void notifyEvm(sig, { kind, body, who });
+      void notifyEvm(network, sig, { kind, body, who });
     }
     st.srcSig = sig; st.srcKind = kind;
-    st.sol.mine = null; st.hood.mine = null;
+    st.sol.mine = null; st.hood.mine = null; st.bnb.mine = null;
     st.phase = "form";
   } catch (e) {
     st.phase = "menu";
@@ -1039,12 +1086,16 @@ async function startLaunch(root) {
   paintModal(root);
   try {
     if (st.chain === "solana") await launchSolana(root);
+    else if (st.chain === "bnb") await launchBnb(root);
     else await launchHood(root);
     st.phase = "done";
     loadCoins(root).catch(() => {});
   } catch (e) {
     st.phase = "form";
-    st.error = String((e && e.message) || e);
+    // The Flap launcher simulates before the wallet opens; a launch that would
+    // fail arrives here with the decoded revert.
+    if (e && e.wouldFail) st.wouldFail = e.wouldFail;
+    else st.error = String((e && e.message) || e);
   }
   paintModal(root);
 }
@@ -1085,7 +1136,7 @@ async function launchSolana(root) {
   const image = st.srcKind === "image" ? imgUrl(st.srcSig) : locked ? lockedCardUrl(st.srcSig) : renderUrl(st.srcSig);
   // A coin made from a SolTube video links back to the video, not to the
   // poster inscription its image comes from.
-  const viewLink = videoSrc() ? "https://iqlabs.dev/?menu=soltube&v=" + videoSrc().sig : "https://iqlabs.dev/?menu=codein&post=" + st.srcSig;
+  const viewLink = videoSrc() ? "https://iqlabs.dev/?menu=soltube&v=" + videoSrc().sig : ch().view(st.srcSig);
   const meta = {
     name: st.name, symbol: st.symbol,
     description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + (locked
@@ -1144,10 +1195,11 @@ async function launchSolana(root) {
 async function launchHood(root) {
   const { evmSigner, evmImgUrl, evmRenderUrl, recordEvmLaunch, notifyEvm, TOKENS_TABLE } = await import("../../chain/evm.js");
   const { launchOnPons, stripUrls, PONS_DESC_MAX } = await import("../../chain/launch/pons.js");
+  const network = ch().market;
   const who = walletAddr();
   const locked = st.srcKind === "locked";
-  const logo = st.srcKind === "image" ? evmImgUrl(st.srcSig) : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(st.srcSig);
-  const viewLink = "https://iqlabs.dev/?menu=hoodin&post=" + st.srcSig;
+  const logo = st.srcKind === "image" ? evmImgUrl(network, st.srcSig) : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(network, st.srcSig);
+  const viewLink = ch().view(st.srcSig);
   // Pons hides descriptions over 256 chars or containing any url (measured);
   // the recovery pointer rides socials.website instead.
   const description = (stripUrls(st.desc) + (locked
@@ -1157,7 +1209,7 @@ async function launchHood(root) {
 
   liveProgress(root, 20, "launching on pons");
   const out = await launchOnPons({
-    signer: evmSigner(), name: st.name, symbol: st.symbol, logo, description,
+    signer: evmSigner(network), name: st.name, symbol: st.symbol, logo, description,
     socials: { twitter: st.xlink, website: viewLink },
     onStep: (label) => liveProgress(root, Math.min(85, st.progress + 20), label),
   });
@@ -1165,7 +1217,64 @@ async function launchHood(root) {
 
   liveProgress(root, 92, "recording the launch in the registry");
   try {
-    const { sig, row } = await recordEvmLaunch({ who, token: { mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig, at: Math.floor(Date.now() / 1000) } });
-    void notifyEvm(sig, row, TOKENS_TABLE);
+    const { sig, row } = await recordEvmLaunch({ network, who, token: { mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig, at: Math.floor(Date.now() / 1000) } });
+    void notifyEvm(network, sig, row, TOKENS_TABLE);
+  } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
+}
+
+// BNB: the metadata JSON is inscribed on IQ BSC first (one wallet popup), then
+// mirrored to Flap's IPFS pin so flap.sh renders the coin; the launch itself
+// carries the pinned CID, or the permanent gateway URL when the pin fails.
+async function launchBnb(root) {
+  const { evmSigner, evmImgUrl, evmRenderUrl, evmDataUrl, inscribeEvmMeta, recordEvmLaunch, notifyEvm, TOKENS_TABLE } = await import("../../chain/evm.js");
+  const { launchOnFlap, mirrorFlapMetadata } = await import("../../chain/launch/flap.js");
+  const network = ch().market;
+  const who = walletAddr();
+  const locked = st.srcKind === "locked";
+  const image = st.srcKind === "image" ? evmImgUrl(network, st.srcSig) : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(network, st.srcSig);
+  const viewLink = ch().view(st.srcSig);
+  const meta = {
+    name: st.name, symbol: st.symbol,
+    description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + (locked
+      ? "quantum inscribed: this coin is an encrypted BNB Chain inscription, locked with hanLock. only its password opens it. original: " + viewLink
+      : "fully on-chain: this coin's artwork and metadata are BNB Chain inscriptions. recover them with the IQ SDK from the chain alone. original: " + viewLink),
+    image, external_url: viewLink, website: st.xlink || viewLink,
+    attributes: [
+      { trait_type: "inscription tx", value: st.srcSig },
+      { trait_type: "inscription kind", value: st.srcKind },
+      { trait_type: "rewards", value: "token holders" },
+      { trait_type: "storage", value: "fully on-chain (bsc code-in)" },
+      { trait_type: "registry", value: "iq6900-codein-feed-v1 / tokens" },
+    ],
+  };
+  if (st.xlink) meta.twitter = st.xlink;
+  // Warm the gateway's image cache before flap.sh and wallets fetch it.
+  try { fetch(image, { mode: "no-cors" }); } catch (e) {}
+
+  liveProgress(root, 10, "inscribing the coin metadata (approve in your wallet)");
+  const json = JSON.stringify(meta);
+  // A launch that stopped after this step is tried again with the metadata
+  // already on chain, as long as the form still says the same thing.
+  if (!st.metaDone || st.metaDone.json !== json) st.metaDone = { json, sig: (await inscribeEvmMeta({ network, json, who })).sig };
+  const metaSig = st.metaDone.sig;
+
+  liveProgress(root, 30, "mirroring the metadata for flap.sh");
+  const flapMeta = await mirrorFlapMetadata({
+    imageUrl: image, description: meta.description, website: meta.website, twitter: st.xlink,
+    creator: who, fallback: evmDataUrl(network, metaSig),
+  });
+
+  liveProgress(root, 45, "creating the coin on Flap");
+  const out = await launchOnFlap({
+    signer: evmSigner(network), name: st.name, symbol: st.symbol, meta: flapMeta, buy: st.buy || "0",
+    onStep: (label) => liveProgress(root, Math.min(88, st.progress + 12), label),
+  });
+  st.result = { mint: out.token, sig: out.txHash };
+
+  liveProgress(root, 92, "recording the launch in the registry");
+  try {
+    const { sig, row } = await recordEvmLaunch({ network, who,
+      token: { mint: out.token, name: st.name, symbol: st.symbol, src: st.srcSig, meta: metaSig, at: Math.floor(Date.now() / 1000) } });
+    void notifyEvm(network, sig, row, TOKENS_TABLE);
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
 }

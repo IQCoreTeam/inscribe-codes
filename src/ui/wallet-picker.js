@@ -6,6 +6,7 @@ import { esc } from "./fmt.js";
 const INSTALL = {
   Solana: [["Phantom", "https://phantom.com/download"], ["Backpack", "https://backpack.app/download"], ["Solflare", "https://solflare.com/download"], ["Jupiter", "https://jup.ag/mobile"]],
   "Robinhood Chain": [["MetaMask", "https://metamask.io/download"], ["Phantom", "https://phantom.com/download"], ["Rabby", "https://rabby.io"]],
+  "BNB Smart Chain": [["MetaMask", "https://metamask.io/download"], ["Trust Wallet", "https://trustwallet.com/download"], ["Rabby", "https://rabby.io"], ["Phantom", "https://phantom.com/download"]],
 };
 
 // Resolves to the chosen wallet's id, or null when the window is closed.
@@ -46,9 +47,9 @@ export async function connectSolana() {
   return id ? connect(id) : null;
 }
 
-// Same for Robinhood Chain; resolves to the connected address or null.
-export async function connectHood() {
-  const { evmWallets, connectEvm } = await import("../chain/evm.js");
-  const walletId = await pickWallet(evmWallets(), "Robinhood Chain");
-  return walletId ? connectEvm({ walletId }) : null;
+// Same for an EVM chain ("robinhood", "bsc"); resolves to the address or null.
+export async function connectEvmChain(network) {
+  const { EVM_CHAINS, evmWallets, connectEvm } = await import("../chain/evm.js");
+  const walletId = await pickWallet(evmWallets(), EVM_CHAINS[network].name);
+  return walletId ? connectEvm({ network, walletId }) : null;
 }
