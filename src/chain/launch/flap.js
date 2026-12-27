@@ -54,7 +54,7 @@ async function mineSalt() {
 }
 
 // The opening buy as integer wei; same validation the pump launcher applies.
-function parseBnb(buy) {
+export function parseBnb(buy) {
   const raw = String(buy == null ? "0" : buy).trim() || "0";
   if (!/^\d*(\.\d*)?$/.test(raw) || raw === ".") throw new Error("the opening buy must be a number");
   if ((raw.split(".")[1] || "").length > 18) throw new Error("the opening buy has more than 18 decimal places");
@@ -76,10 +76,11 @@ function revertReason(err) {
   return String((err && (err.shortMessage || err.reason || err.message)) || err);
 }
 
-// Returns { token, txHash }. meta is the string flap.sh indexes: an IPFS CID
-// from mirrorFlapMetadata, or the permanent IQ gateway URL. The launch is
-// simulated before the wallet opens; one that would fail throws `wouldFail`.
-export async function launchOnFlap({ signer, name, symbol, meta, buy = "0", onStep = () => {} }) {
+// Returns { token, txHash }, or null when checkOnly is true. meta is the string
+// flap.sh indexes: an IPFS CID from mirrorFlapMetadata, or the permanent IQ
+// gateway URL. The launch is simulated before the wallet opens; one that would
+// fail throws `wouldFail`.
+export async function launchOnFlap({ signer, name, symbol, meta, buy = "0", checkOnly = false, onStep = () => {} }) {
   if (!signer) throw new Error("connect the wallet first");
   if (!name || !symbol) throw new Error("name and symbol are required");
   const value = parseBnb(buy);
@@ -109,6 +110,7 @@ export async function launchOnFlap({ signer, name, symbol, meta, buy = "0", onSt
     const wouldFail = revertReason(e);
     throw Object.assign(new Error("this launch would fail, so nothing was sent: " + wouldFail), { wouldFail });
   }
+  if (checkOnly) return null;
 
   onStep("approve the transaction in your wallet");
   const tx = await signer.sendTransaction(txReq);

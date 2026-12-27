@@ -53,7 +53,18 @@ export const readProvider = (network) => new JsonRpcProvider(rpcOf(network), par
 
 let signer = null;
 let signerNet = null;
+let sdkNet = null;
 let injected = null;
+
+function selectNetwork(network) {
+  sdk.setNetwork(network, rpcOf(network));
+  if (sdkNet !== network) {
+    // The SDK caches fees by contract address alone; Robinhood and BSC share
+    // the same CREATE2 address with different on-chain fees.
+    sdk.utils.clearFeeCache();
+    sdkNet = network;
+  }
+}
 const burners = {}; // network -> burner Wallet (same key, chain-local provider)
 let inscribeCheckpoint = null; // { network, row, at: HybridCheckpoint } survives RETRY for the same row
 let walletGeneration = 0;
@@ -83,7 +94,7 @@ export function evmSigner(network) {
 
 export async function connectEvm({ network, silent = false, walletId } = {}) {
   const chain = cfg(network);
-  sdk.setNetwork(network, rpcOf(network));
+  selectNetwork(network);
   const options = evmWallets();
   let saved; try { saved = localStorage.getItem(WALLET_KEY); } catch (e) {}
   if (silent && (disconnected || saved === "disconnected")) return null;
@@ -130,17 +141,28 @@ export function disconnectEvm() {
 // ── fees + estimate ─────────────────────────────────────────────────────────
 // Contract fees cached per chain for the sync estimator; refreshed once from
 // chain in background on the first estimate (fallbacks in CHAINS until then).
+const BASIC_FEE_CALL = keccak256(toUtf8Bytes("basicFee()")).slice(0, 10);
+const LINKED_FEE_CALL = keccak256(toUtf8Bytes("linkedListFee()")).slice(0, 10);
 const feesFetched = {};
+const feesPending = {};
 function fees(network) {
   const chain = cfg(network);
-  if (!feesFetched[network]) {
-    feesFetched[network] = true;
+  if (!feesFetched[network] && !feesPending[network]) {
+    feesPending[network] = true;
     (async () => {
       try {
+        const to = sdk.contract.NETWORKS[network].contractAddress;
         const p = readProvider(network);
-        const [b, l] = await Promise.all([sdk.utils.getBasicFee(p), sdk.utils.getLinkedListFee(p)]);
-        chain.fees = { basic: Number(formatEther(b)), linked: Number(formatEther(l)) };
-      } catch (e) { /* keep fallbacks */ }
+        const [b, l] = await Promise.all([
+          p.call({ to, data: BASIC_FEE_CALL }),
+          p.call({ to, data: LINKED_FEE_CALL }),
+        ]);
+        if (!/^0x[0-9a-fA-F]{64}$/.test(b) || !/^0x[0-9a-fA-F]{64}$/.test(l)) throw new Error("unexpected fee response");
+        chain.fees = { basic: Number(formatEther(BigInt(b))), linked: Number(formatEther(BigInt(l))) };
+        feesFetched[network] = true;
+      } catch (e) { /* keep fallbacks; retry on next call */ } finally {
+        feesPending[network] = false;
+      }
     })();
   }
   return chain.fees;
@@ -150,12 +172,15 @@ function fees(network) {
 // char chunks under the SDK's 80KB payload budget, then dbCodeIn + tail = 2.
 const BATCH_CHARS = 850 * 96;
 const sigsFor = (len) => (len <= 700 ? 2 : Math.ceil(len / BATCH_CHARS) + 2);
+const baseFee = (network, bytes) => { const f = fees(network); return bytes <= 700 ? f.basic : f.linked; };
+
+// Single-write contract fee in wei (inline <=700 B vs linked list).
+export const evmWriteFee = (network, bytes) => parseEther(baseFee(network, bytes).toFixed(9));
 
 // Board + inventory are charged separately, so the on-chain fee is 2x base.
 export function estimateEvmCost(network, bytes) {
-  const f = fees(network);
   const batches = Math.max(0, sigsFor(bytes) - 2);
-  const fee = (bytes <= 700 ? f.basic : f.linked) * 2;
+  const fee = baseFee(network, bytes) * 2;
   return { sigs: 3, chunks: batches, totalLabel: fee.toFixed(5) + " " + cfg(network).currency + " + gas" };
 }
 
@@ -171,7 +196,7 @@ async function getBurner(session) {
 
 async function writeSession(network, who) {
   const s = evmSigner(network);
-  sdk.setNetwork(network, rpcOf(network));
+  selectNetwork(network);
   const session = { signer: s, network, generation: walletGeneration };
   const accounts = await injected.request({ method: "eth_accounts" });
   const chain = await injected.request({ method: "eth_chainId" });
@@ -186,9 +211,7 @@ async function writeSession(network, who) {
 // scaled up on retry (a resume needs less; have>=need tops up the shortfall).
 async function fundBurner(burner, rowLen, session, onStatus) {
   const chain = cfg(session.network);
-  const f = fees(session.network);
-  const boardFee = rowLen <= 700 ? f.basic : f.linked;
-  const need = parseEther((boardFee + chain.gasBuffer * sigsFor(rowLen)).toFixed(9));
+  const need = parseEther((baseFee(session.network, rowLen) + chain.gasBuffer * sigsFor(rowLen)).toFixed(9));
   const have = await burner.provider.getBalance(burner.address);
   if (have >= need) return;
   const topUp = need - have;

@@ -441,7 +441,7 @@ async function loadInfo(modal, c, p, chain) {
 
 // The coin's inscribed Metaplex-style JSON (c.meta), mapped to the info pane.
 function metaInfo(c, m, metaHref) {
-  if (!m) return { description: "", attributes: [["inscription tx", c.src]] };
+  if (!m || typeof m !== "object") return { description: "", attributes: [["inscription tx", c.src]] };
   const attributes = (m.attributes || []).map((a) => [a.trait_type, a.value]);
   if (c.meta) attributes.push(["metadata inscription", c.meta, metaHref]);
   return { description: m.description || "", website: m.website, twitter: m.twitter, external: m.external_url, attributes };
@@ -453,11 +453,11 @@ async function solanaInfo(c) {
 }
 
 // BNB: the same JSON, inscribed on IQ BSC; the gateway's /data route serves it
-// (/token-meta does not walk EVM chains).
-async function bnbInfo(c) {
+// (/token-meta does not walk EVM chains) wrapped in a { data } envelope.
+export async function bnbInfo(c) {
   const { evmDataUrl } = await import("../../chain/evm.js");
   const url = c.meta ? evmDataUrl("bsc", c.meta) : null;
-  const m = url ? await fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null) : null;
+  const m = url ? await fetch(url).then((r) => (r.ok ? r.json() : null)).then((raw) => (typeof raw?.data === "string" ? JSON.parse(raw.data) : raw)).catch(() => null) : null;
   return metaInfo(c, m, url);
 }
 
@@ -1081,7 +1081,7 @@ async function ensureSolBurner() {
 }
 
 async function startLaunch(root) {
-  if (st.chain === "solana" && !(await checkLaunch(root))) return;
+  if ((st.chain === "solana" || st.chain === "bnb") && !(await checkLaunch(root))) return;
   st.phase = "launching"; st.progress = 5; st.stepLabel = "preparing"; st.error = null;
   paintModal(root);
   try {
@@ -1100,6 +1100,24 @@ async function startLaunch(root) {
   paintModal(root);
 }
 
+// Validate buy, verify wallet BNB covers buy + metadata inscription fee, and
+// run Flap's eth_call preflight before any on-chain metadata write is signed.
+export async function checkBnbLaunch({ name, symbol, buy = "0", metaJson, hasMeta = false }) {
+  const { evmSigner, evmDataUrl, evmWriteFee } = await import("../../chain/evm.js");
+  const { launchOnFlap, parseBnb } = await import("../../chain/launch/flap.js");
+  const network = CHAINS.bnb.market;
+  const value = parseBnb(buy);
+  const signer = evmSigner(network);
+  const metaFee = hasMeta ? 0n : evmWriteFee(network, new TextEncoder().encode(metaJson).length);
+  const need = value + metaFee;
+  const bal = await signer.provider.getBalance(await signer.getAddress());
+  if (bal <= need) {
+    const wouldFail = "not enough BNB in your wallet (need > " + (Number(need) / 1e18).toFixed(5) + " BNB + gas, have " + (Number(bal) / 1e18).toFixed(5) + " BNB)";
+    throw Object.assign(new Error(wouldFail), { wouldFail });
+  }
+  await launchOnFlap({ signer, name, symbol, meta: evmDataUrl(network, "0x" + "0".repeat(64)), buy, checkOnly: true });
+}
+
 // Before anything is signed or paid: does the wallet hold the opening buy, and
 // would the launch itself go through? The launch is simulated with a stand-in
 // metadata address of the real one's length. Returns whether to go on.
@@ -1108,6 +1126,12 @@ async function checkLaunch(root) {
   st.checking = true; st.short = null;
   paintModal(root);
   try {
+    if (st.chain === "bnb") {
+      const { evmImgUrl, evmRenderUrl } = await import("../../chain/evm.js");
+      const metaJson = JSON.stringify(buildBnbMeta(evmImgUrl, evmRenderUrl).meta);
+      await checkBnbLaunch({ name: st.name, symbol: st.symbol, buy: st.buy || "0", metaJson, hasMeta: !!st.metaDone && st.metaDone.json === metaJson });
+      return true;
+    }
     const connection = rpcConnect();
     if (u && need) {
       const { tokenBalance } = await import("../../chain/token.js");
@@ -1222,17 +1246,11 @@ async function launchHood(root) {
   } catch (e) { console.warn("[launch] registry row failed, the coin is live anyway:", e.message); }
 }
 
-// BNB: the metadata JSON is inscribed on IQ BSC first (one wallet popup), then
-// mirrored to Flap's IPFS pin so flap.sh renders the coin; the launch itself
-// carries the pinned CID, or the permanent gateway URL when the pin fails.
-async function launchBnb(root) {
-  const { evmSigner, evmImgUrl, evmRenderUrl, evmDataUrl, inscribeEvmMeta, recordEvmLaunch, notifyEvm, TOKENS_TABLE } = await import("../../chain/evm.js");
-  const { launchOnFlap, mirrorFlapMetadata } = await import("../../chain/launch/flap.js");
-  const network = ch().market;
-  const who = walletAddr();
+function buildBnbMeta(evmImgUrl, evmRenderUrl) {
+  const network = CHAINS.bnb.market;
   const locked = st.srcKind === "locked";
   const image = st.srcKind === "image" ? evmImgUrl(network, st.srcSig) : locked ? lockedCardUrl(st.srcSig) : evmRenderUrl(network, st.srcSig);
-  const viewLink = ch().view(st.srcSig);
+  const viewLink = CHAINS.bnb.view(st.srcSig);
   const meta = {
     name: st.name, symbol: st.symbol,
     description: (st.desc.trim() ? st.desc.trim() + "\n\n" : "") + (locked
@@ -1248,6 +1266,18 @@ async function launchBnb(root) {
     ],
   };
   if (st.xlink) meta.twitter = st.xlink;
+  return { meta, image };
+}
+
+// BNB: the metadata JSON is inscribed on IQ BSC first (one wallet popup), then
+// mirrored to Flap's IPFS pin so flap.sh renders the coin; the launch itself
+// carries the pinned CID, or the permanent gateway URL when the pin fails.
+async function launchBnb(root) {
+  const { evmSigner, evmImgUrl, evmRenderUrl, evmDataUrl, inscribeEvmMeta, recordEvmLaunch, notifyEvm, TOKENS_TABLE } = await import("../../chain/evm.js");
+  const { launchOnFlap, mirrorFlapMetadata } = await import("../../chain/launch/flap.js");
+  const network = ch().market;
+  const who = walletAddr();
+  const { meta, image } = buildBnbMeta(evmImgUrl, evmRenderUrl);
   // Warm the gateway's image cache before flap.sh and wallets fetch it.
   try { fetch(image, { mode: "no-cors" }); } catch (e) {}
 

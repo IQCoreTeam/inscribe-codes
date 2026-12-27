@@ -826,13 +826,14 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
   .mk-arrow, .mkhead > span:last-child { display: none; }
   .mk-colstats { margin-left: 0; }
   .navwrap { padding: 8px 8px 0; }
-  .navbar, .navgrp { gap: 4px; min-width: 0; }
-  .navgrp { flex: 1; }
+  .navbar { flex-wrap: wrap; gap: 4px; min-width: 0; padding: 4px 6px; }
+  .navgrp { display: contents; }
   .navgrp > a, #nav_wallet { flex-shrink: 0; }
-  .navbar { padding: 4px 6px; }
+  #nav_chain { order: 2; flex: 1 0 100%; width: auto; min-width: 0; gap: 4px; }
+  #nav_chain .navbtn2 { flex: 1 1 auto; }
   .navbar .navbtn, .navbar .navbtn2, .navbar .navconnect, .navbar .navpill {
     display: flex; align-items: center; justify-content: center; box-sizing: border-box;
-    min-width: 44px; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px; white-space: nowrap;
+    min-width: 44px; min-height: 44px; font-size: clamp(12px, 3.6vw, 16px); padding: 4px 6px; white-space: nowrap;
   }
   #nav_wallet { margin-left: auto; }
 
