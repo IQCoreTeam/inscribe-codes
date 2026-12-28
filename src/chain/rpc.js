@@ -16,10 +16,11 @@ setRpcUrl(active);
 // sender instead of the RPC's send queue. It takes IQ program transactions
 // only, and a send it refuses falls back to the RPC inside the SDK. The sender
 // has no devnet leaders, so devnet keeps the RPC and the light pace.
-// With it, sends do not count against the RPC's limit: 5 at a time stays under
-// the 16 open requests the sender takes across everyone.
+// With it, sends do not count against the RPC's limit: 30 at a time, up to 50 a
+// second (the sender takes 64 open requests across everyone; past that a send
+// falls back to the RPC).
 if (CLUSTER === "mainnet-beta") setSenderUrl("https://gateway.iqlabs.dev/sender/tpu/rpc");
-export const UPLOAD_SPEED = CLUSTER === "mainnet-beta" ? { maxRps: 50, maxConcurrencyUpload: 5 } : "light";
+export const UPLOAD_SPEED = CLUSTER === "mainnet-beta" ? { maxRps: 50, maxConcurrencyUpload: 30 } : "light";
 
 export const hasOwnRpc = () => active !== DEFAULT_RPC;
 
