@@ -14,6 +14,7 @@ import { currencies } from "../../services/nft-backend.js";
 import { tickerChip } from "../../ui/cur.js";
 import { session } from "../nft/session.js";
 import { connect as rpcConnect, UPLOAD_SPEED } from "../../chain/rpc.js";
+import { steady } from "../../chain/steady.js";
 import { estimateCost } from "../../chain/burner.js";
 import { videoCost } from "../../chain/feed.js";
 import { keep, kept, drop } from "../../ui/kept.js";
@@ -987,7 +988,7 @@ async function startInscribe(root) {
         const job = st.staged;
         const remember = () => keep("video", { ...job, who }).then(() => { st.kept = { ...job, who }; }, () => {});
         await remember();
-        const up = await uploadVideo({
+        const up = await steady(uploadVideo)({
           connection, wallet: st.sol.wallet, burner, video: job, speed: UPLOAD_SPEED, onUploaded: remember,
           onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
         });
@@ -1000,7 +1001,7 @@ async function startInscribe(root) {
       }
       [kind, body] = staged();
       liveProgress(root, 10, videoSrc() ? "writing the coin's image" : "funding + writing to chain");
-      ({ sig } = await inscribeRow({
+      ({ sig } = await steady(inscribeRow)({
         connection, wallet: st.sol.wallet, burner, kind, body, speed: UPLOAD_SPEED,
         onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.85)),
         onRetry: () => liveProgress(root, st.progress, "paused, retrying (funds are safe in your burner)"),

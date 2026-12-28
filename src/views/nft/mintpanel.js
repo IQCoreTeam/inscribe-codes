@@ -10,6 +10,7 @@ import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { tensorItem } from "../../services/markets.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
+import { steady } from "../../chain/steady.js";
 import { amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
 import { inOrder, describeGates, gateLabel, priceLabel, windowLabel, limitLabel, statusLabel, statusColor } from "./phases.js";
 import { session, addr, connectWallet, ensureBurner } from "./session.js";
@@ -206,7 +207,7 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     try {
       const burner = await ensureBurner();
       const { mint } = await import("../../chain/nft.js");
-      st.result = await mint({
+      st.result = await steady(mint)({
         connection: rpcConnect(), wallet: session.wallet, burner, slug: st.col.slug, collection: st.col, phaseId: phase ? phase.id : undefined,
         onStage: (s, x) => {
           if (s === "funding") { st.mint = "approve"; paint(); return; }

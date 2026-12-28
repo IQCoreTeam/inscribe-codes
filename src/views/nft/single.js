@@ -5,6 +5,7 @@
 import { esc, shortAddr } from "../../ui/fmt.js";
 import { readRow, lockedCardUrl } from "../../services/gateway.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
+import { steady } from "../../chain/steady.js";
 import { frame } from "./launchpad.js";
 import { session, addr, connectWallet, ensureBurner, paintWalletPill } from "./session.js";
 
@@ -68,7 +69,7 @@ async function run(root, body, C, row) {
     const connection = rpcConnect();
     const burner = await ensureBurner();
     const { mintSingle } = await import("../../chain/nft.js");
-    const result = await mintSingle({
+    const result = await steady(mintSingle)({
       connection, wallet: session.wallet, burner, C, name: st.name.trim(), kind: row.kind, video: row.kind === "video" ? row.src : null,
       onStage: (s) => { if (LINES[s]) status.textContent = LINES[s]; },
     });

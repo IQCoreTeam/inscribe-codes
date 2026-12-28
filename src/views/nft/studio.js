@@ -8,6 +8,7 @@ import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import { typeLabels } from "../../ui/tty.js";
 import { call, currencies } from "../../services/nft-backend.js";
 import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
+import { steady } from "../../chain/steady.js";
 import { deploy, pendingFinalizations, hasCustomPhases } from "../../chain/nft-deploy.js";
 import { mountPhases, newPhase, inOrder, gateLabel, priceLabel, windowLabel } from "./phases.js";
 import { parseWalletList } from "../../chain/merkle.js";
@@ -723,7 +724,7 @@ async function runDeploy(root) {
       logo: st.logoBitmap ? () => bitmapToImageData(st.logoBitmap) : null,
       banner: st.bannerBitmap ? () => bitmapToImageData(st.bannerBitmap, 1024, { pad: false }) : null,
     };
-    st.result = await deploy({ connection, wallet: session.wallet, burner, spec, items: its, onStage: live });
+    st.result = await steady(deploy)({ connection, wallet: session.wallet, burner, spec, items: its, onStage: live });
   } catch (e) {
     const slug = st.resumeSlug || st.slug;
     if (pendingFinalizations(addr()).some(p => p.slug === slug)) st.resumeSlug = slug;
