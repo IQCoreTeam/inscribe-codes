@@ -10,6 +10,7 @@ import { Keypair, Transaction } from "@solana/web3.js";
 import { writer } from "@iqlabs-official/solana-sdk";
 import { estimateCost, getAccountRent, topUp, sweep, confirmOrCheck } from "./burner.js";
 import { writeFeedRow } from "./feed.js";
+import { UPLOAD_SPEED } from "./rpc.js";
 import { base58 } from "./wallets.js";
 import { bytesToBase64, base64ToBytes, sha256Hex } from "./nft.js";
 import { buildMerkleTree, parseWalletList } from "./merkle.js";
@@ -62,7 +63,7 @@ const listBytes = (walletText) => new TextEncoder().encode(parseWalletList(walle
 async function inscribeAllowlist(connection, burner, walletText) {
   const { wallets, text } = parseWalletList(walletText);
   const { rootHex } = await buildMerkleTree(wallets);
-  return { root: rootHex, listSig: await writer.codeIn({ connection, signer: burner }, text, "allowlist.txt", 0, "text/plain") };
+  return { root: rootHex, listSig: await writer.codeIn({ connection, signer: burner }, text, "allowlist.txt", 0, "text/plain", undefined, UPLOAD_SPEED) };
 }
 
 // A phase (views/nft/phases.js) as /creator/phases-tx takes it. `list` is the
@@ -328,7 +329,7 @@ async function deployCollection({ connection, wallet, burner, spec, items, onSta
   // 3. Inscribe the manifest.
   if (!p.manifestSig) {
     stage("manifest");
-    p.manifestSig = await writer.codeIn({ connection, signer: burner }, p.manifestJson, "manifest.json", 0, "json");
+    p.manifestSig = await writer.codeIn({ connection, signer: burner }, p.manifestJson, "manifest.json", 0, "json", undefined, UPLOAD_SPEED);
     saveProgress(slug, p);
   }
 

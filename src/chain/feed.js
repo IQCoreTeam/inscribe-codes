@@ -108,11 +108,11 @@ export function videoCost(video, { accountRent } = {}) {
 // for the mp4 again; onUploaded fires at that moment so the caller can keep
 // `src` past a reload. The burner is funded once and left funded: the caller
 // writes the coin's image next and that write sweeps the leftover.
-export async function uploadVideo({ connection, wallet, burner, video, onProgress, onUploaded }) {
+export async function uploadVideo({ connection, wallet, burner, video, speed, onProgress, onUploaded }) {
   const { total } = videoCost(video, { accountRent: await getAccountRent(connection, burner.publicKey) });
   await topUp(connection, wallet, burner.publicKey, total);
   if (!video.src) {
-    video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, "light");
+    video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, speed);
     await onUploaded();
   }
   const row = videoRow(video.src, video.card, wallet.publicKey);
