@@ -106,13 +106,15 @@ export function videoCost(video, { accountRent } = {}) {
 // that points at it. `video` is { body, card } and gains `src` once the mp4 is
 // on chain, so a second call after a failed row write does not upload and pay
 // for the mp4 again; onUploaded fires at that moment so the caller can keep
-// `src` past a reload. The burner is funded once and left funded: the caller
+// `src` past a reload. `resume` is the SDK's { known, onLanded }: the landed
+// chunk signatures of an unfinished upload, so continuing it does not read them
+// back. The burner is funded once and left funded: the caller
 // writes the coin's image next and that write sweeps the leftover.
-export async function uploadVideo({ connection, wallet, burner, video, speed, onProgress, onUploaded }) {
+export async function uploadVideo({ connection, wallet, burner, video, speed, resume, onProgress, onUploaded }) {
   const { total } = videoCost(video, { accountRent: await getAccountRent(connection, burner.publicKey) });
   await topUp(connection, wallet, burner.publicKey, total);
   if (!video.src) {
-    video.src = await writer.codeIn({ connection, signer: burner }, video.body, "video.mp4", 0, "video/mp4", onProgress, speed);
+    video.src = await writer.codeIn({ connection, signer: burner, resume }, video.body, "video.mp4", 0, "video/mp4", onProgress, speed);
     await onUploaded();
   }
   const row = videoRow(video.src, video.card, wallet.publicKey);

@@ -880,6 +880,7 @@ async function resumeVideo(root) {
     return paintModal(root);
   }
   const { who, ...staged } = st.kept;
+  staged.landed = new Map((await kept("video-landed").catch(() => null)) || []);
   st.tab = "video"; st.staged = staged; st.picked = null;
   startInscribe(root);
 }
@@ -889,6 +890,7 @@ async function discardVideo(root) {
   const mine = walletAddr() === st.kept.who;
   st.kept = null;
   await drop("video").catch(() => {});
+  drop("video-landed").catch(() => {});
   paintModal(root);
   if (!mine) return;
   try {
@@ -988,13 +990,25 @@ async function startInscribe(root) {
         const job = st.staged;
         const remember = () => keep("video", { ...job, who }).then(() => { st.kept = { ...job, who }; }, () => {});
         await remember();
+        // The chunk signatures that landed, kept beside the upload and written
+        // at most every 3 s. A resume takes each chunk's index from them
+        // instead of reading every landed transaction back from the RPC.
+        job.landed = job.landed || new Map();
+        const saveLanded = () => keep("video-landed", [...job.landed]).catch(() => {});
+        await saveLanded();
+        let saving = 0;
         const up = await steady(uploadVideo)({
           connection, wallet: st.sol.wallet, burner, video: job, speed: UPLOAD_SPEED, onUploaded: remember,
+          resume: { known: job.landed, onLanded: (signature, index) => {
+            job.landed.set(signature, index);
+            if (!saving) saving = setTimeout(() => { saving = 0; if (st.staged === job) saveLanded(); }, 3000);
+          } },
           onProgress: (p) => liveProgress(root, 10 + Math.round(p * 0.7)),
         });
         notify(up.sig, up.row, {}, soltubeTable);
         st.kept = null;
         drop("video").catch(() => {});
+        drop("video-landed").catch(() => {});
         useVideo({ ...up.row, __txSignature: up.sig });
         if (st.error) throw new Error(st.error);
         st.sol.mine = null;
