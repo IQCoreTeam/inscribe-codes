@@ -9,7 +9,7 @@
 import { esc, fmtSol, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { tensorItem } from "../../services/markets.js";
-import { connect as rpcConnect, explorerTx } from "../../chain/rpc.js";
+import { connect as rpcConnect, setRpc, hasOwnRpc, explorerTx } from "../../chain/rpc.js";
 import { steady } from "../../chain/steady.js";
 import { amountOf, tcls, segsHtml, usdSlot, fillUsd } from "./launchpad.js";
 import { inOrder, describeGates, gateLabel, priceLabel, windowLabel, limitLabel, statusLabel, statusColor } from "./phases.js";
@@ -152,8 +152,16 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     const { pendingMint } = await import("../../chain/nft.js");
     const resume = !!addr() && (pendingMint(c.slug) || (st.error && sel));
     const price = sel ? priceLabel(sel, u) : "";
+    const ownRpc = hasOwnRpc();
     act.innerHTML = `
-      ${st.error ? `<div class="cm" style="color:var(--bad)">${esc(st.error)}</div>` : ""}
+      ${st.error ? `<div class="cm" style="color:var(--bad)">${esc(st.error)}</div>
+        <details class="nf-details" id="mp_rpcbox" style="margin:4px 0 8px"><summary>${ownRpc ? "Use custom RPC (saved) ▸" : "Use custom RPC ▸"}</summary>
+          <div class="nf-prpc">
+            <input id="mp_rpc" placeholder="https://your-rpc.example" autocomplete="off" spellcheck="false">
+            <div class="phed-row"><button type="button" class="btn2" id="mp_rpcsave" style="padding:6px 12px;font-size:16px">Save RPC</button><button type="button" class="btn2" id="mp_rpcreset" style="padding:6px 12px;font-size:16px${ownRpc ? "" : ";display:none"}">Use default</button></div>
+            <span class="cm" id="mp_rpcnote">${ownRpc ? "Using your saved RPC. Saved in this browser only." : "Paste your own RPC URL if the public one fails. Saved in this browser only."}</span>
+          </div>
+        </details>` : ""}
       ${resume ? '<button class="btn nf-mintbtn" id="mp_mint">Resume mint</button>'
         : !addr() ? (st.phases.some((p) => p.status === "live") ? '<div class="nf-connectmint" id="mp_connect">Connect wallet to mint</div>' : `<div class="btn2 nf-cannot">${esc(cannot())}</div>`)
         : !sel ? `<div class="btn2 nf-cannot">${esc(cannot())}</div>`
@@ -166,6 +174,22 @@ export function mountMintPanel(el, col, { onMinted } = {}) {
     if (connect) connect.onclick = () => document.querySelector("#nav_wallet .navconnect")?.click();
     const mintBtn = q("#mp_mint");
     if (mintBtn) mintBtn.onclick = run;
+    const rpcSave = q("#mp_rpcsave"), rpcReset = q("#mp_rpcreset");
+    if (rpcSave) rpcSave.onclick = () => {
+      const url = q("#mp_rpc").value.trim(), note = q("#mp_rpcnote");
+      if (!/^https?:\/\//i.test(url)) { note.textContent = "Enter a full https:// RPC URL."; return; }
+      setRpc(url);
+      q("#mp_rpcbox summary").textContent = "Use custom RPC (saved) ▸";
+      note.textContent = "Custom RPC saved. Press Resume mint to retry.";
+      if (rpcReset) rpcReset.style.display = "";
+    };
+    if (rpcReset) rpcReset.onclick = () => {
+      setRpc(null);
+      q("#mp_rpc").value = "";
+      q("#mp_rpcbox summary").textContent = "Use custom RPC ▸";
+      q("#mp_rpcnote").textContent = "Back on the default RPC pool.";
+      rpcReset.style.display = "none";
+    };
     for (const id of ["#mp_need", "#mp_swap"]) { const n = q(id); if (n) n.onclick = getToken; }
   }
 

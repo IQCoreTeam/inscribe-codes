@@ -15,7 +15,7 @@ import { mountPhases, describeGates, MAX_PHASES } from "./phases.js";
 import { connect as rpcConnect } from "../../chain/rpc.js";
 
 const PAGE = 500;
-const TIER_LABEL = { legendary: "Legendary", epic: "EPIC", rare: "RARE" };
+const TIER_LABEL = { legendary: "Legendary", epic: "EPIC", rare: "RARE", common: "Common" };
 const st = { col: null, items: [], total: 0, hasRarity: false, filter: "all" };
 
 export async function render(root, slug) {
@@ -218,17 +218,18 @@ function paintGrid(root) {
   const grid = root.querySelector("#nc_grid");
   if (!grid) return;
   const items = st.items.filter((it) => st.filter === "all" || (st.filter === "avail" ? !it.minted : it.minted));
-  grid.innerHTML = items.map(cellHtml).join("");
+  grid.innerHTML = items.map((it) => cellHtml(it)).join("");
 }
 
-function cellHtml(it) {
+export function cellHtml(it, col = st.col) {
   if (!it.minted) {
-    const cover = coverOf(st.col);
+    const cover = col ? coverOf(col) : "";
     return `<div class="icell locked"><div class="icell-img">${cover ? `<img class="icell-lock" src="${esc(cover)}" alt="" loading="lazy">` : ""}<span class="icell-q">?</span><span class="icell-th">#${it.index}</span></div>
       <div class="icell-foot"><span>#${it.index}</span><span class="icell-st">available</span></div></div>`;
   }
   const tier = (it.rarity && it.rarity.tier) || "";
-  return `<a class="icell minted ${tier}" href="?view=nft&asset=${esc(it.asset)}">
-    <div class="icell-img"><img src="${esc(imgUrl(it.inscriptionSig))}" alt="" loading="lazy">${tier ? `<span class="icell-tag">${TIER_LABEL[tier] || tier}</span>` : ""}<span class="icell-th">#${it.index}</span></div>
-    <div class="icell-foot"><span>${esc(shortAddr(it.owner))}</span><span class="icell-st">${tier ? TIER_LABEL[tier] : "minted"}</span></div></a>`;
+  const label = tier ? TIER_LABEL[tier] || tier : "";
+  return `<a class="icell minted ${esc(tier)}" href="?view=nft&asset=${esc(it.asset)}">
+    <div class="icell-img"><img src="${esc(imgUrl(it.inscriptionSig))}" alt="" loading="lazy">${label ? `<span class="icell-tag">${esc(label)}</span>` : ""}<span class="icell-th">#${it.index}</span></div>
+    <div class="icell-foot"><span>${esc(shortAddr(it.owner))}</span><span class="icell-st">${label ? esc(label) : "minted"}</span></div></a>`;
 }
