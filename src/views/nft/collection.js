@@ -3,6 +3,7 @@
 // mint; a sealed cell's rarity would leak the next sequential item). The mint
 // panel is its own module (mintpanel.js), shared with the market. The creator
 // also gets Manage phases (design/Phases C Manage): every change is on chain.
+import { descriptionLinks } from "../../ui/description-links.js";
 import { esc, shortAddr } from "../../ui/fmt.js";
 import * as nft from "../../services/nft-backend.js";
 import { imgUrl } from "../../services/gateway.js";
@@ -39,7 +40,7 @@ export async function render(root, slug) {
         <div class="nf-colinfo">
           <div class="nf-coltitle"><div class="nf-colname">${esc(col.name)}</div><span class="chip ${status === "LIVE" ? "live" : status === "Upcoming" ? "soon" : "out"}">${status}</span>${unitChip(col)}</div>
           <div class="cm" style="margin-top:6px">by ${esc(shortAddr(col.creator))} · ${col.maxSupply.toLocaleString("en-US")} items${col.symbol ? " · $" + esc(col.symbol) : ""}</div>
-          <p class="nf-coldesc clamp" id="nc_desc">${esc(col.description || "")}</p>
+          <p class="nf-coldesc clamp" id="nc_desc"></p>
           <button type="button" class="nf-descmore" id="nc_descmore" hidden>see more</button>
           <div class="nf-collinks lab">
             <a class="btn2" href="https://solscan.io/account/${esc(col.collection)}" target="_blank" rel="noopener">Collection on chain</a>
@@ -63,6 +64,7 @@ export async function render(root, slug) {
 <div id="nc_modal"></div>`;
 
   const desc = body.querySelector("#nc_desc"), dmore = body.querySelector("#nc_descmore");
+  desc.append(descriptionLinks(col.description || ""));
   if (desc.scrollHeight > desc.clientHeight + 2) {
     dmore.hidden = false;
     dmore.onclick = () => { dmore.textContent = desc.classList.toggle("clamp") ? "see more" : "see less"; };

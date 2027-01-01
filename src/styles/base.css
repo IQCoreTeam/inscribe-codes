@@ -357,6 +357,8 @@ a.tk_link:hover > span:last-child { color: var(--acc); }
 .nf-coltitle { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .nf-colname { font: 400 48px/1 "Terminal16", "Jersey 15", monospace; color: var(--ink); }
 .nf-coldesc { margin: 10px 0 0; font: 400 16px/1.8 "Jersey 15", monospace; opacity: 0.8; color: var(--ink2); }
+.nf-coldesc a { color: var(--acc); text-decoration: underline; text-underline-offset: .15em; overflow-wrap: anywhere; }
+.nf-coldesc a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 .nf-coldesc.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
 .nf-descmore { margin-top: 6px; padding: 0; background: none; border: 0; cursor: pointer; font: 400 16px "Jersey 15", monospace; letter-spacing: 0.04em; color: var(--acc); }
 .nf-descmore:hover { color: var(--mut); }
